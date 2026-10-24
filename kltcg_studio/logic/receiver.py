@@ -1,8 +1,9 @@
 """Turns incoming frames into UI and log updates."""
 
 import queue
-from ..protocol.constants import ANS108_START_SIGNAL, ANS108_TO_CMD103, CTRL_MAP, D100, INCDEC, OPERATION_MODE, R100, TOOL_STOP, TORQUE_UNITS
+from ..protocol.constants import ANS108_START_SIGNAL, ANS108_TO_CMD103, CTRL_MAP, D100, INCDEC, OPERATION_MODE, R100, TOOL_STOP, TORQUE_UNITS, TS_TORQUE_FIELDS
 from ..protocol.frames import clean_sn, fnum, g, req101_barcode
+from ..protocol.units import DATA100_TO_SETTING, wire_to_display
 from ..ui.theme import GOOD
 
 
@@ -59,6 +60,7 @@ class ReceiverMixin:
             self._on_ans108(parts)
         elif hdr.startswith("ANS"):
             self._cons(f"{hdr} acknowledged", "info")
+            self._after_write_ack(hdr)
 
     def _is_repeat(self, body):
         parts = body.split(",")
@@ -89,6 +91,7 @@ class ReceiverMixin:
         v["Job"].set(g(p, R100["job"]) or "--")
         v["Sequence"].set(g(p, R100["seq"]) or "--")
         v["Program Unit"].set(g(p, R100["progunit"]) or "--")
+        self._note_program(g(p, R100["progunit"]))
         fw = g(p, R100["devver"])
         if fw:
             v["Firmware"].set(fw)
@@ -134,6 +137,8 @@ class ReceiverMixin:
         # controller was in its DATA100 repeat loop and never sent REQ100.
         v = self.ctrl_vals
         v["Torque Unit"].set(unit)
+        self._learn_unit(DATA100_TO_SETTING.get(g(p, D100["tqunit"])))
+        self._note_program(prog)
         v["Tool SN"].set(clean_sn(g(p, D100["toolsn"])) or "--")
         v["Device SN"].set(clean_sn(g(p, D100["devsn"])) or "--")
         v["Device ID"].set(g(p, D100["devid"]) or "--")
@@ -243,11 +248,12 @@ class ReceiverMixin:
             return
         if hi_r <= 0 and hi_t <= 0:
             return
+        # the torque range is kgf.cm, like every step torque on the wire
         self.tool_limits = (lo_r, hi_r, lo_t, hi_t)
-        self.lim_lbl.configure(
-            text=f"RPM {lo_r:g}–{hi_r:g}      Torque {lo_t:g}–{hi_t:g}      Tool {g(p,10)}",
-            text_color=GOOD)
-        self._cons(f"Tool limits: RPM {lo_r:g}-{hi_r:g}, torque {lo_t:g}-{hi_t:g}", "info")
+        self.tool_name = g(p, 10)
+        self._show_tool_limits()
+        self._cons(f"Tool limits: RPM {lo_r:g}-{hi_r:g}, torque {lo_t:g}-{hi_t:g} kgf.cm",
+                   "info")
 
     # ---- BUG FIX: {ANS108} (controller-settings read-back) uses a
     # DIFFERENT field layout than {CMD103} (controller-settings write).
@@ -281,6 +287,8 @@ class ReceiverMixin:
                         self.ctrl_w[label].set(inv[val])
                 else:
                     self.ctrl_w[label].set(val)
+        self.ctrl_loaded = True
+        self._learn_unit(slots.get(2))
         self._cons(f"Controller settings read back: {payload}", "info")
         self.ctrl_note.configure(
             text="Loaded from controller. Change what you need, then Write.")
@@ -303,10 +311,17 @@ class ReceiverMixin:
         if rtype == "3":                       # job sequence block
             self._apply_job_readback(payload)
             return
+        # the answer may be for the dashboard set point, for a form, or both
+        num = int(fnum(g(payload, 1), -1))
         ui = self._pending_read
-        if not ui:
-            return
-        if rtype != ui["rtype"]:
+        mine = bool(ui) and ui["rtype"] == rtype
+        wait = self._sp_wait
+        auto = bool(wait) and rtype == wait[0] and (num == wait[1] or not mine)
+        if auto and rtype == "2":
+            self._setpoint_program(payload)
+        if rtype == "1" and self.active_step and (auto or num == self.active_step):
+            self._setpoint_step(payload)
+        if not mine or (auto and num != int(fnum(ui["idx"].get(), -1))):
             return
         for label, pidx, kind, choices, spec, _lo, _hi in ui["map"]:
             if pidx >= len(payload):
@@ -315,6 +330,8 @@ class ReceiverMixin:
             if kind == "choice":
                 inv = {vv: kk for kk, vv in choices.items()}
                 raw = inv.get(raw, raw)
+            elif rtype == "1" and label in TS_TORQUE_FIELDS:
+                raw = wire_to_display(raw, self.shown_unit)   # kgf.cm on the wire
             ui["vars"][label].set(raw)
         lo, hi = ui.get("read_safe", (1, 0))
         ui["readback"] = list(payload)

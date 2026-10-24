@@ -27,7 +27,7 @@ _cwd = os.getcwd()
 os.chdir(TMP)                 # kltcg_studio writes logs/ and XMLFiles/ relative to cwd
 from kltcg_studio import config  # noqa: E402
 from kltcg_studio.app import KLTCGStudio  # noqa: E402
-from kltcg_studio.protocol import constants, engine, frames  # noqa: E402
+from kltcg_studio.protocol import constants, engine, frames, units  # noqa: E402
 from kltcg_studio.ui import theme, widgets  # noqa: E402
 config.CONFIG_PATH = os.path.join(TMP, "kltcg_studio.json")
 config.DATA_DIR = TMP
@@ -85,6 +85,25 @@ class Protocol(unittest.TestCase):
         self.assertEqual((prog["Reverse Parameter"], prog["First Step"],
                           prog["Fifth Step"], prog["OK ALL Stop"],
                           prog["NG Stop"]), (3, 4, 8, 11, 12))
+
+
+class Units(unittest.TestCase):
+    """Step torque is kgf.cm on the wire whatever unit the controller shows."""
+
+    def test_round_trip_in_every_unit(self):
+        for unit, shown in (("kgf.cm", "3.06"), ("lbf.in", "2.66"),
+                            ("N.m", "0.300"), ("kgf.m", "0.0306")):
+            self.assertEqual(units.wire_to_display("3.06", unit), shown, unit)
+            self.assertEqual(units.display_to_wire(shown, unit), "3.06", unit)
+
+    def test_convert_keeps_the_physical_torque(self):
+        self.assertEqual(units.convert_display("3.06", "kgf.cm", "lbf.in"), "2.66")
+        self.assertEqual(units.convert_display("2.66", "lbf.in", "kgf.cm"), "3.06")
+
+    def test_unit_code_orders(self):
+        # settings (CMD103/ANS108) and DATA100 number the units differently
+        for d100, name in constants.TORQUE_UNITS.items():
+            self.assertEqual(units.SETTING_UNITS[units.DATA100_TO_SETTING[d100]], name)
 
 
 class AppCase(unittest.TestCase):
@@ -270,8 +289,123 @@ class Fixes(AppCase):
         self.assertEqual(self.app.barcode, "30439E07-000--00,202108170005")
 
 
+class TorqueUnits(AppCase):
+    STEP = ["1", "4", "STEPX", "800", "2", "0.000", "999.9", "3.06", "1",
+            "0.8", "999.9", "0.0", "4.00", "2.00", "0", "33", "44", "55", "66", ""]
+
+    def _fake_link(self):
+        self.app.engine.tp.kind, self.app.engine.tp.sock = "tcp", object()
+        self.app.engine.tp.write = lambda data: None
+
+    def test_step_read_and_write_in_lbf_in(self):
+        """The bug: in lbf.in the form showed kgf.cm numbers and sent the
+        typed lbf.in numbers as kgf.cm."""
+        self._fake_link()
+        self.app._on_ans108(["ANS108"] + ["0"] * 8 + ["1", "0", "1", "3"] + ["0"] * 15)
+        self.assertEqual(self.app.ctrl_unit, "lbf.in")
+        ui = self.app.ts_ui
+        ui["idx"].set("4")
+        self.app._pending_read = ui
+        self.app._apply_readback(list(self.STEP))
+        v = ui["vars"]
+        self.assertEqual((v["Torque condition"].get(), v["HI Torque"].get(),
+                          v["LO Torque"].get()), ("2.66", "3.47", "1.74"))
+        v["Torque condition"].set("3.00")             # 3.00 lbf.in = 3.46 kgf.cm
+        self.app._write_params(ui)
+        p = payload(self.writes("CMD121")[-1])
+        self.assertEqual((p[7], p[12], p[13]), ("3.46", "4.00", "2.00"))
+        self.assertEqual(v["Torque condition"].get(), "3.00")   # form keeps lbf.in
+        self.assertNoErrors()
+
+    def test_unit_change_converts_the_step_form(self):
+        ui = self.app.ts_ui
+        ui["vars"]["Torque condition"].set("3.06")
+        self.app._learn_unit("1")                     # N.m
+        self.assertEqual(ui["vars"]["Torque condition"].get(), "0.300")
+        self.assertEqual(self.app.t_unit.var.get(), "N.m")
+        self.assertNoErrors()
+
+    def test_data100_unit_is_learned(self):
+        line = ("DATA100,2026,10,24,10,00,00,2070,7508,4,001,T01,D01,0000000007,01,"
+                "01,01,******,01,0002.6600,2,0000.4000,0005.0,02/03,1,OK,0,")
+        self.app._on_rx(line, "DATA100", False)
+        self.assertEqual(self.app.ctrl_unit, "lbf.in")
+        self.assertEqual(self.app.t_unit.var.get(), "lbf.in")
+
+    def test_operator_changes_torque_and_unit_on_the_controller(self):
+        self.connect(interval=60)                   # no tightenings: quiet link
+        K.pump(self.root, 2.5)                      # REQ100 -> program -> step
+        self.assertEqual(self.app.active_step, 1)
+        self.assertEqual(self.app.t_set.var.get(), "3.06")
+        self.assertEqual(self.app.t_unit.var.get(), "kgf.cm")
+        self.app.role = "operator"
+        self.app.show_page("Torque Setup")
+        self.app._op_load()
+        K.pump(self.root, 1.5)
+        ov = self.app.op_vars
+        self.assertEqual((ov["Set Torque"].get(), ov["HI Torque"].get(),
+                          ov["LO Torque"].get(), ov["RPM"].get()),
+                         ("3.06", "4.00", "2.00", "980"))
+        self.app.op_unit_var.set("lbf.in")          # same torque, new numbers
+        self.assertEqual(ov["Set Torque"].get(), "2.66")
+        ov["Set Torque"].set("3.00")
+        ov["RPM"].set("900")
+        self.app._op_write()
+        K.pump(self.root, 2.0)
+        ctrl = payload(self.writes("CMD103")[-1])
+        step = payload(self.writes("CMD121")[-1])
+        self.assertEqual(ctrl[2], "3")                         # Lb-in
+        self.assertEqual(ctrl[7], "2")                         # still RS232
+        self.assertEqual((step[1], step[3], step[7]), ("1", "900", "3.46"))
+        self.assertEqual(self.sim.settings["unit"], 3)
+        # read back from the controller and shown in the new unit
+        self.assertEqual(self.app.ctrl_unit, "lbf.in")
+        self.assertEqual(self.app.t_unit.var.get(), "lbf.in")
+        self.assertEqual(self.app.t_set.var.get(), "3.00")
+        self.assertNoErrors()
+
+    def test_operator_write_blocked_until_loaded(self):
+        self.connect(interval=60)
+        self.app.setpoint = None
+        self.app._op_write()
+        self.assertEqual(self.writes("CMD121"), [])
+        self.assertIn("Load", self.app.op_note.cget("text"))
+
+
+class Roles(AppCase):
+    def test_default_passwords(self):
+        self.assertTrue(self.app._check_password("1234", "operator"))
+        self.assertTrue(self.app._check_password("admin", "engineer"))
+        self.assertFalse(self.app._check_password("admin", "operator"))
+        self.assertFalse(self.app._check_password("1234", "engineer"))
+
+    def test_operator_sees_torque_setup_only(self):
+        self.app.role = "operator"
+        self.app._prompt_password = lambda need=None: False   # cancel any prompt
+        for page, allowed in (("Dashboard", True), ("Data Log", True),
+                              ("Torque Setup", True), ("Settings", False),
+                              ("Advanced", False)):
+            self.app.show_page("Dashboard")
+            self.app.show_page(page)
+            self.assertEqual(self.app._current_page == page, allowed, page)
+
+    def test_nobody_signed_in_cannot_open_torque_setup(self):
+        self.app.role = None
+        self.app._prompt_password = lambda need=None: False
+        self.app.show_page("Torque Setup")
+        self.assertEqual(self.app._current_page, "Dashboard")
+
+    def test_engineer_sets_operator_password(self):
+        self.app.op_pw_new.insert(0, "5678")
+        self.app.op_pw_new2.insert(0, "5678")
+        self.app._set_operator_password()
+        self.assertTrue(self.app._check_password("5678", "operator"))
+        self.assertFalse(self.app._check_password("1234", "operator"))
+        self.assertEqual(config.load_config()["op_hash"], self.app.cfg["op_hash"])
+
+
 class Tester(AppCase):
-    PAGES = ["Dashboard", "Data Log", "Settings", "Advanced"]
+    PAGES = ["Dashboard", "Data Log", "Torque Setup", "Settings", "Advanced"]
     TABS = ["Device", "Tightening Step", "Program", "Job Sequence", "Security"]
     SKIP = ("Connect", "Disconnect")
 
@@ -505,7 +639,7 @@ class Round6(AppCase):
         self.assertTrue(self.app.sidebar_open)
         self.assertEqual(int(self.app._rail_width), 230)
         self.assertEqual(dash.cget("text").strip(), "Dashboard")
-        self.assertIn("Unlocked", self.app.lock_btn.cget("text"))
+        self.assertIn("Engineer", self.app.lock_btn.cget("text"))
         self.assertTrue(config.load_config()["sidebar_open"])
         # navigation still works while closed
         self.app.menu_btn.invoke()
@@ -602,7 +736,8 @@ class Round6(AppCase):
         import contrast_audit as CA
         self.connect(interval=0.8)
         K.pump(self.root, 2.0)
-        views = [("Dashboard", None), ("Data Log", None), ("Settings", "Device"),
+        views = [("Dashboard", None), ("Data Log", None), ("Torque Setup", None),
+                 ("Settings", "Device"),
                  ("Settings", "Program"), ("Settings", "Job Sequence"),
                  ("Advanced", None)]
         bad = []

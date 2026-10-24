@@ -3,7 +3,8 @@
 import customtkinter as ctk
 import tkinter as tk
 from .. import config
-from ..protocol.constants import CTRL_MAP, CTRL_SLOT_NAMES, CTRL_TEMPLATE, DIR_CHOICES, JS_SEQ_COUNT, TP_MAP, TP_TEMPLATE, TS_MAP, TS_TEMPLATE
+from ..protocol.constants import CTRL_MAP, CTRL_SLOT_NAMES, CTRL_TEMPLATE, DIR_CHOICES, JS_SEQ_COUNT, TP_MAP, TP_TEMPLATE, TS_MAP, TS_TEMPLATE, TS_TORQUE_FIELDS
+from ..protocol.units import decimals, from_wire
 from .theme import ACCENT, ACCENT_FILL, BAD, BG, BORDER, F, FAINT, FIELD, GOOD, MONO, MUTED, ORANGE, PINK, PURPLE, R_LG, R_SM, SECONDARY, SECONDARY_H, SECTION_GAP, SELECTED, TEAL, TEXT, UI_FONT, WARN, caption, card, field_label, ghost, h1, pill, warn_button
 from .widgets import Entry, FormRow
 
@@ -79,6 +80,8 @@ class SettingsMixin:
             step, "Tightening Step", "Read {CMD124} \u00b7 Write {CMD121}",
             TS_MAP, TS_TEMPLATE, "CMD121", "1", index_label="Step index",
             accent=ORANGE)
+        self.ts_unit_note = caption(step, "")
+        self.ts_unit_note.pack(anchor="w", padx=4, pady=(0, 6))
         caption(step,
                 "Direction here is the TIGHTENING rotation. The reverse button is "
                 "configured on the Job Sequence tab \u2014 setting this to CCW makes the "
@@ -95,7 +98,7 @@ class SettingsMixin:
         # ---- security & scanning rules ------------------------------
         _, body = self._section(
             scroll, "Scanning Rules & Security",
-            "Barcode format and the supervisor password are protected here",
+            "Barcode format and the passwords are protected here",
             accent=BAD)
         grid = ctk.CTkFrame(body, fg_color="transparent")
         grid.pack(fill="x")
@@ -134,7 +137,7 @@ class SettingsMixin:
 
         ctk.CTkFrame(body, fg_color=BORDER, height=1).pack(fill="x", pady=16)
 
-        ctk.CTkLabel(body, text="CHANGE SUPERVISOR PASSWORD",
+        ctk.CTkLabel(body, text="CHANGE ENGINEER PASSWORD",
                      font=ctk.CTkFont(family=UI_FONT, size=10, weight="bold"),
                      text_color=MUTED).pack(anchor="w")
         pwrow = ctk.CTkFrame(body, fg_color="transparent")
@@ -157,6 +160,26 @@ class SettingsMixin:
                                      font=ctk.CTkFont(family=UI_FONT, size=11),
                                      text_color=MUTED)
         self.pw_note.pack(anchor="w", pady=(8, 0))
+
+        ctk.CTkLabel(body, text="SET OPERATOR PASSWORD",
+                     font=ctk.CTkFont(family=UI_FONT, size=10, weight="bold"),
+                     text_color=MUTED).pack(anchor="w", pady=(14, 0))
+        oprow = ctk.CTkFrame(body, fg_color="transparent")
+        oprow.pack(fill="x", pady=(6, 0))
+        self.op_pw_new = Entry(oprow, show="\u2022", width=190, height=36,
+                               corner_radius=R_SM, fg_color=FIELD,
+                               border_color=BORDER, placeholder_text="new")
+        self.op_pw_new.pack(side="left", padx=(0, 8))
+        self.op_pw_new2 = Entry(oprow, show="\u2022", width=190, height=36,
+                                corner_radius=R_SM, fg_color=FIELD,
+                                border_color=BORDER, placeholder_text="confirm new")
+        self.op_pw_new2.pack(side="left", padx=(0, 8))
+        pill(oprow, text="Set", width=110,
+             command=self._set_operator_password).pack(side="left")
+        self.op_pw_note = ctk.CTkLabel(body, text="", justify="left",
+                                       font=ctk.CTkFont(family=UI_FONT, size=11),
+                                       text_color=MUTED)
+        self.op_pw_note.pack(anchor="w", pady=(8, 0))
 
         srow = ctk.CTkFrame(body, fg_color="transparent")
         srow.pack(fill="x", pady=(14, 0))
@@ -266,6 +289,13 @@ class SettingsMixin:
                      ).pack(side="left")
 
         specs = {l: (sp, lo, hi) for l, _i, _k, _c, sp, lo, hi in fmap}
+        if rtype == "1":
+            # torque is shown in the controller's unit; its limits are kgf.cm
+            for l in TS_TORQUE_FIELDS:
+                _sp, lo, hi = specs[l]
+                specs[l] = (lambda: decimals(self.shown_unit),
+                            lambda lo=lo: from_wire(lo, self.shown_unit),
+                            lambda hi=hi: from_wire(hi, self.shown_unit))
         fields = self._grid_rows(
             body, [(l, template[i] if i < len(template) else "0", k, ch)
                    for l, i, k, ch, _s, _lo, _hi in fmap],
@@ -402,4 +432,21 @@ class SettingsMixin:
             e.delete(0, "end")
         self.pw_note.configure(
             text=("Password changed." if ok else f"Changed, but could not save: {where}"),
+            text_color=(GOOD if ok else WARN))
+
+    def _set_operator_password(self):
+        """The engineer sets the operator password; the old one is not needed."""
+        new, again = self.op_pw_new.get(), self.op_pw_new2.get()
+        if len(new) < 4:
+            self.op_pw_note.configure(text="New password must be at least 4 characters.",
+                                      text_color=BAD)
+            return
+        if new != again:
+            self.op_pw_note.configure(text="New passwords do not match.", text_color=BAD)
+            return
+        ok, where = self._set_password(new, "operator")
+        for e in (self.op_pw_new, self.op_pw_new2):
+            e.delete(0, "end")
+        self.op_pw_note.configure(
+            text=("Operator password set." if ok else f"Set, but could not save: {where}"),
             text_color=(GOOD if ok else WARN))

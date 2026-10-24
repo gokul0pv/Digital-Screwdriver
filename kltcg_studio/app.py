@@ -7,9 +7,11 @@ from .logic.connection import ConnectionMixin
 from .logic.receiver import ReceiverMixin
 from .logic.recording import RecordingMixin
 from .logic.session import SessionMixin
+from .logic.torque import TorqueMixin
 from .ui.advanced import AdvancedMixin
 from .ui.auth import AuthMixin
 from .ui.dashboard import DashboardMixin
+from .ui.operator import OperatorMixin
 from .ui.datalog import DataLogMixin
 from .ui.scanning import ScanMixin
 from .ui.settings import SettingsMixin
@@ -19,8 +21,8 @@ from .ui.topbar import TopbarMixin
 
 class KLTCGStudio(
     ShellMixin, AuthMixin, TopbarMixin, DashboardMixin, DataLogMixin, ScanMixin,
-    SettingsMixin, AdvancedMixin, ConnectionMixin, ReceiverMixin, CommandsMixin,
-    SessionMixin, RecordingMixin,
+    OperatorMixin, SettingsMixin, AdvancedMixin, ConnectionMixin, ReceiverMixin,
+    CommandsMixin, TorqueMixin, SessionMixin, RecordingMixin,
 ):
     """The application: state lives here, behaviour lives in the mixins."""
 

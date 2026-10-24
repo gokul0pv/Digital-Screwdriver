@@ -312,10 +312,12 @@ class FormRow(ctk.CTkFrame):
                 ent.configure(border_color=ACCENT, border_width=2)
 
             def _focus_out(_e):
+                # spec / lo / hi may be callables: torque fields follow the unit
+                now = [v() if callable(v) else v for v in (spec, lo, hi)]
                 # normalise in place: "3" -> "3.00", "Three" -> "Three_"
                 if kind in ("int", "float", "text"):
-                    var.set(fmt_field(var.get(), kind, spec))
-                err = validate_field(var.get(), kind, lo, hi)
+                    var.set(fmt_field(var.get(), kind, now[0]))
+                err = validate_field(var.get(), kind, now[1], now[2])
                 ent.configure(border_color=BAD if err else FIELD,
                               border_width=2 if err else 1)
                 if on_change:

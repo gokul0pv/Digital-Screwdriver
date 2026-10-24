@@ -22,6 +22,10 @@ import time
 from datetime import datetime
 
 KEY = 5438
+# step torque is kgf.cm on the wire; results come in the unit set by CMD103
+# (settings code -> DATA100 unit code, kgf.cm -> unit factor)
+DATA100_UNIT = {0: 3, 1: 1, 2: 0, 3: 2}
+FROM_KGFCM = {0: 0.01, 1: 0.0980392156, 2: 1.0, 3: 0.86805}
 
 
 def ts():
@@ -105,7 +109,8 @@ class Controller:
         line = fr("DATA100", 4, f"{self.settings['id']:03d}", self.tool_sn,
                   self.dev_sn, f"{self.count:010d}", f"{self.job:02d}",
                   f"{self.seq:02d}", f"{self.program:02d}", "******", "01",
-                  f"{torque:09.4f}", 0, f"{t:09.4f}",
+                  f"{torque * FROM_KGFCM[self.settings['unit']]:09.4f}",
+                  DATA100_UNIT[self.settings["unit"]], f"{t:09.4f}",
                   f"{random.uniform(4, 6):06.1f}", screw, 1, status, 0)
         if self.screw_left == 0:
             self.screw_left = self.screw_total

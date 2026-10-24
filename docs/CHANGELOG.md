@@ -1,6 +1,17 @@
 # Changelog
 
 ```
+v7:
+  * FIX: torque values were wrong after switching the controller to another
+    unit. Step torque is kgf.cm on the wire whatever unit the controller
+    shows; the app now learns the unit (ANS108 / DATA100) and converts every
+    step torque, HI / LO torque and tool range on read and write.
+  * Dashboard shows the set torque (with HI / LO, program and step) and the
+    torque unit of the step the controller is running.
+  * Operator and engineer sign-in with separate passwords. Operators get the
+    Torque Setup page: set torque, HI / LO torque, torque unit and RPM, with
+    Load and Write. Engineers keep Settings and Advanced.
+
 v2 changes:
   * Whole UI simplified: 4 tabs instead of 5, bigger type, less clutter,
     expert-only controls moved to a single "Advanced" tab.

@@ -52,6 +52,8 @@ TS_MAP = [
     ("HI Torque",        12, "float", None,        2,    0.01, 499.99),
     ("LO Torque",        13, "float", None,        2,    0.0,  499.98),
 ]
+# step fields that carry torque: kgf.cm on the wire (see protocol/units.py)
+TS_TORQUE_FIELDS = ("Torque condition", "HI Torque", "LO Torque")
 TS_TEMPLATE = ["1", "1", "******", "980", "2", "0.000", "999.9", "3.06", "1",
                "0.8", "999.9", "0.0", "4.00", "2.00", "10", "10", "0", "0",
                "0", "1", ""]

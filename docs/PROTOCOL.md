@@ -37,6 +37,20 @@ count differs from the last one logged.
 | `CMD123` | write job sequence (two frames: sequences 1-25 and 26-50) |
 | `CMD151` | enable / disable tool, clear, confirm error, reset |
 
+## Torque units
+The controller keeps step torque in **kgf.cm on the wire** (`CMD121`, `ANS124` step, `ANS116` tool range),
+whatever unit it is set to. The unit setting only changes the controller's screen and the `DATA100` result.
+
+| Unit | `CMD103` / `ANS108` code | `DATA100` code | kgf.cm -> unit | unit -> kgf.cm |
+|---|---|---|---|---|
+| kgf.m | 0 | 3 | x 0.01 | x 100 |
+| N.m | 1 | 1 | x 0.0980392156 | x 10.2 |
+| kgf.cm | 2 | 0 | x 1 | x 1 |
+| lbf.in | 3 | 2 | x 0.86805 | x 1.152 |
+
+Sending a value typed in lbf.in without converting it sets the wrong torque (e.g. 5.00 lbf.in sent as-is is
+5.00 kgf.cm = 4.34 lbf.in).
+
 ## Result status
 `OK`, `OKALL` (counts as OK too), `NG...` (counts as NG), `REV...` (reverse, not counted).
 

@@ -76,7 +76,8 @@ def main():
         app.autoscale.apply()
         K.pump(root, 1.5)
         pages = [
-            ("Dashboard", None), ("Data Log", None), ("Settings", "Device"),
+            ("Dashboard", None), ("Data Log", None), ("Torque Setup", None),
+            ("Settings", "Device"),
             ("Settings", "Job Sequence"), ("Advanced", None)]
         for theme in ("light", "dark"):
             app._set_theme(theme)
@@ -85,6 +86,9 @@ def main():
                 app.show_page(page)
                 if tab:
                     app.set_tabs.set(tab)
+                if page == "Torque Setup":          # show it filled in
+                    app._op_load()
+                    K.pump(root, 1.5)
                 K.pump(root, 0.8)
                 name = (f"{w}x{h}_{theme}_{page.replace(' ', '')}"
                         f"{('_' + tab.replace(' ', '')) if tab else ''}.png")

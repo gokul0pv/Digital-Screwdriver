@@ -3,7 +3,7 @@
 import customtkinter as ctk
 import tkinter as tk
 from tkinter import ttk
-from .theme import ACCENT, ACCENT_FILL, BAD, BAD_SOFT, BUBBLE_BLUE, BUBBLE_ORANGE, BUBBLE_PURPLE, BUBBLE_TEAL, CARD_ALT, F, FAINT, FIELD, GOOD, GOOD_SOFT, MUTED, NG_FILL, OKALL_FILL, OK_FILL, ORANGE, PURPLE, R_MD, SECTION_GAP, TEAL, TEAL_SOFT, TEXT, TINT_BLUE, TINT_ORANGE, TINT_PURPLE, TINT_TEAL, card, col, ghost, h2
+from .theme import ACCENT, ACCENT_FILL, BAD, BAD_SOFT, BUBBLE_BLUE, BUBBLE_ORANGE, BUBBLE_PINK, BUBBLE_PURPLE, BUBBLE_TEAL, CARD_ALT, F, FAINT, FIELD, GOOD, GOOD_SOFT, MUTED, NG_FILL, OKALL_FILL, OK_FILL, ORANGE, PINK, PURPLE, R_MD, SECTION_GAP, TEAL, TEAL_SOFT, TEXT, TINT_BLUE, TINT_ORANGE, TINT_PINK, TINT_PURPLE, TINT_TEAL, card, col, ghost, h2
 from .widgets import Entry, StatusBanner, Tile, TorqueChart
 
 
@@ -47,8 +47,12 @@ class DashboardMixin:
             n.pack(side="right", padx=20)
             self.count_lbls[key] = n
 
-        # four key figures of the last tightening, each with its own colour
+        # what the tool is set to, next to the key figures of the last tightening
         self.kpi_box = ctk.CTkFrame(self.dash, fg_color="transparent")
+        self.t_set = Tile(self.kpi_box, "Set torque", BUBBLE_PINK, TINT_PINK, icon="◎",
+                          ink=PINK)
+        self.t_unit = Tile(self.kpi_box, "Torque unit", BUBBLE_PINK, TINT_PINK, icon="⇄",
+                           ink=PINK)
         self.t_torque = Tile(self.kpi_box, "Torque", BUBBLE_BLUE, TINT_BLUE, icon="↻",
                              ink=ACCENT)
         self.t_screw = Tile(self.kpi_box, "Screw count", BUBBLE_PURPLE, TINT_PURPLE,
@@ -57,6 +61,8 @@ class DashboardMixin:
         self.t_thread = Tile(self.kpi_box, "Thread", BUBBLE_ORANGE, TINT_ORANGE, icon="≋",
                              ink=ORANGE)
         self.kpi_tiles = [self.t_torque, self.t_screw, self.t_time, self.t_thread]
+        self.kpi_grid = [self.t_set, self.t_torque, self.t_unit,
+                         self.t_screw, self.t_time, self.t_thread]
 
         self.chart = TorqueChart(self.dash)
 
@@ -180,11 +186,11 @@ class DashboardMixin:
         else:
             for r, w in enumerate(cards):
                 w.grid(row=r, column=0, columnspan=2, sticky="nsew", pady=(0, gap))
-        per = 2 if mode == "narrow" else 4
-        for col_i in range(4):
+        per = 2 if mode == "narrow" else 3
+        for col_i in range(3):
             self.kpi_box.grid_columnconfigure(col_i, weight=1 if col_i < per else 0,
                                               uniform="kpi" if col_i < per else "")
-        for i, t in enumerate(self.kpi_tiles):
+        for i, t in enumerate(self.kpi_grid):
             r, col_i = divmod(i, per)
             t.grid(row=r, column=col_i, sticky="nsew",
                    padx=(0 if col_i == 0 else gap // 2,

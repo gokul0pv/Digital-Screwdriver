@@ -8,7 +8,8 @@ import os
 from datetime import datetime
 from .. import config
 from ..protocol.engine import ProtocolEngine
-from .theme import ACCENT, ACCENT_SOFT, BG, BORDER, BUBBLE_BLUE, BUBBLE_ORANGE, BUBBLE_PURPLE, BUBBLE_TEAL, CARD, CARD_ALT, F, MUTED, SECONDARY, SEMI_FONT, SIDEBAR, SIDEBAR_SEL, TEXT, UI_FONT, col, icon, setup_fonts
+from ..protocol.units import WIRE_UNIT
+from .theme import ACCENT, ACCENT_SOFT, BG, BORDER, BUBBLE_BLUE, BUBBLE_ORANGE, BUBBLE_PINK, BUBBLE_PURPLE, BUBBLE_TEAL, CARD, CARD_ALT, F, MUTED, SECONDARY, SEMI_FONT, SIDEBAR, SIDEBAR_SEL, TEXT, UI_FONT, col, icon, setup_fonts
 from .widgets import AutoScale, NavButton
 
 
@@ -47,11 +48,20 @@ class ShellMixin:
         self._pending_job = None
         self.formula = None          # (slope, intercept, offset) from CMD124 sel 4
         self.dev_fw = 0.0            # device firmware from REQ100 [22]
-        self.tool_limits = None
+        self.tool_limits = None        # RPM lo/hi, torque lo/hi (kgf.cm) from ANS116
+        self.tool_name = ""
+        self.ctrl_unit = None          # the controller's torque unit, once known
+        self.shown_unit = WIRE_UNIT    # the unit the step form shows
+        self.ctrl_loaded = False       # ANS108 seen: settings can be written back
+        self.active_prog = None        # program the controller is running
+        self.active_step = None        # its last step: the final torque
+        self.setpoint = None           # that step's torque / HI / LO / RPM
+        self._sp_wait = None           # ("2", prog) or ("1", step) being read
+        self._op_loading = False
         self.xml_fh = None
         self.xml_file_path = ""
         self.cfg = config.load_config()
-        self.unlocked = False
+        self.role = None               # None | "operator" | "engineer"
         self.scan_buffer = ""
         self._scan_last = 0.0          # time of the last key in the scan field
         self._table_scale = 1.0
@@ -165,23 +175,25 @@ class ShellMixin:
         self.sidebar_open = bool(self.cfg.get("sidebar_open", True))
         self._rail_width = 230 if self.sidebar_open else 84
         self.rail.configure(width=self._rail_width)
-        # locked=True pages require the supervisor password
+        # who may open each page: None = everyone, else the role needed
         nav = [
-            ("Dashboard", "dashboard", BUBBLE_BLUE, False, self._build_dashboard),
-            ("Data Log",  "datalog",   BUBBLE_TEAL, False, self._build_datalog),
-            ("Settings",  "settings",  BUBBLE_ORANGE, True,  self._build_settings),
-            ("Advanced",  "advanced",  BUBBLE_PURPLE, True,  self._build_advanced),
+            ("Dashboard", "dashboard", BUBBLE_BLUE, None, self._build_dashboard),
+            ("Data Log",  "datalog",   BUBBLE_TEAL, None, self._build_datalog),
+            ("Torque Setup", "torque", BUBBLE_PINK, "operator", self._build_operator),
+            ("Settings",  "settings",  BUBBLE_ORANGE, "engineer", self._build_settings),
+            ("Advanced",  "advanced",  BUBBLE_PURPLE, "engineer", self._build_advanced),
         ]
         self.rail_sections.append(self._rail_section("OPERATOR", (22, 6)))
-        for i, (name, glyph, colour, locked, builder) in enumerate(nav):
-            if i == 2:
-                self.rail_sections.append(self._rail_section("SUPERVISOR", (18, 6)))
+        for i, (name, glyph, colour, access, builder) in enumerate(nav):
+            if i == 3:
+                self.rail_sections.append(self._rail_section("ENGINEER", (18, 6)))
             page = ctk.CTkFrame(self.page_host, fg_color="transparent")
             self.pages[name] = page
             builder(page)
-            self._add_nav_item(name, glyph, colour, locked)
+            self._add_nav_item(name, glyph, colour, access)
+        self._refresh_unit_views()
 
-        # supervisor lock, styled like a navigation item, pinned to the bottom
+        # sign-in button, styled like a navigation item, pinned to the bottom
         self.lock_btn = NavButton(
             self.rail, text="", image=icon("lock", 34, bubble="#6B7280"),
             compound="left", anchor="w", width=48, height=52, corner_radius=26,
@@ -202,7 +214,7 @@ class ShellMixin:
         lbl.caption_text = text
         return lbl
 
-    def _add_nav_item(self, name, glyph, colour, locked):
+    def _add_nav_item(self, name, glyph, colour, access):
         b = NavButton(
             self.rail, text=f"  {name}", image=icon(glyph, 34, bubble=colour),
             compound="left", anchor="w", width=48, height=52, corner_radius=26,
@@ -210,7 +222,7 @@ class ShellMixin:
             font=F(15), command=lambda n=name: self.show_page(n))
         b.pack(fill="x", padx=14, pady=3)
         self.nav_buttons[name] = dict(button=b, name=name, colour=colour,
-                                      locked=locked)
+                                      access=access)
 
     # ---- collapsible sidebar -------------------------------------------
     def _toggle_sidebar(self):
@@ -271,9 +283,9 @@ class ShellMixin:
     def show_page(self, name):
         if name not in self.pages:
             return
-        if self.nav_buttons[name]["locked"] and not self.unlocked:
-            if not self._prompt_password():
-                return
+        need = self.nav_buttons[name]["access"]
+        if not self._has_access(need) and not self._prompt_password(need):
+            return
         for p in self.pages.values():
             p.pack_forget()
         self.pages[name].pack(fill="both", expand=True)

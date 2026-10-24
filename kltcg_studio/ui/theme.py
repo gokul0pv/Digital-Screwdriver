@@ -67,6 +67,7 @@ WARN_TEXT = "#FFFFFF"
 # icon bubbles (white glyph inside): deep enough for >= 3:1 in both themes
 BUBBLE_BLUE, BUBBLE_TEAL = "#2563EB", "#0F766E"
 BUBBLE_ORANGE, BUBBLE_PURPLE = "#EA580C", "#7C3AED"
+BUBBLE_PINK = "#BE185D"
 
 
 def col(c):
@@ -237,6 +238,11 @@ def _draw_glyph(d, name, box, fg, sw):
             d.line([sx1 - sw / 2, y0 + h * 0.27, sx1 - sw / 2, cy], fill=fg, width=sw)
         r = sw * 0.8
         d.ellipse([cx - r, cy + h * 0.2 - r, cx + r, cy + h * 0.2 + r], fill=clear)
+    elif name == "torque":                        # gauge with a needle
+        d.arc([x0, y0 + h * 0.1, x1, y1 + h * 0.5], 190, 350, fill=fg, width=sw)
+        d.line([cx, cy + h * 0.3, x1 - w * 0.22, y0 + h * 0.3], fill=fg, width=sw)
+        r = sw * 1.1
+        d.ellipse([cx - r, cy + h * 0.3 - r, cx + r, cy + h * 0.3 + r], fill=fg)
     elif name == "menu":                          # hamburger
         for f in (0.2, 0.5, 0.8):
             y = y0 + h * f

@@ -3,9 +3,10 @@
 from tkinter import messagebox
 from tkinter import filedialog
 import json
-from ..protocol.constants import CTRL_MAP, DIR_CHOICES, JS_HALF, JS_RETRACT_DIR, JS_SEQ_COUNT, OUTPUT_RS232, REC_FIRMWARE, TP_FORMULA_SLOTS, TP_REC_SLOT, TS_READ_EXTRA
+from ..protocol.constants import CTRL_MAP, DIR_CHOICES, JS_HALF, JS_RETRACT_DIR, JS_SEQ_COUNT, OUTPUT_RS232, REC_FIRMWARE, TP_FORMULA_SLOTS, TP_REC_SLOT, TS_READ_EXTRA, TS_TORQUE_FIELDS
 from ..protocol.engine import ProtocolEngine
 from ..protocol.frames import fmt_field, fnum, g, pc_stamp, validate_field
+from ..protocol.units import decimals, display_to_wire, to_wire, wire_to_display
 
 
 class CommandsMixin:
@@ -22,19 +23,25 @@ class CommandsMixin:
             ProtocolEngine.build(cmd, self._stamp() + extra, trailing_comma=tc),
             source="query")
 
+    @staticmethod
+    def _carry_readback(payload, rb, rtype, read_safe):
+        """Copy the controller's own values into a write payload, so fields
+        the form does not show are kept instead of reset to a default."""
+        lo, hi = read_safe
+        for i in range(lo, min(hi + 1, len(payload), len(rb))):
+            payload[i] = rb[i]
+        # FIX: keep the controller's KP/KI/torque-increase/slope instead
+        # of resetting them to template defaults on every step write.
+        if rtype == "1":
+            for w, r in TS_READ_EXTRA.items():
+                if r < len(rb) and w < len(payload) and rb[r] != "":
+                    payload[w] = rb[r]
+
     def _compose(self, ui):
         payload = list(ui["template"])
         rb = ui.get("readback")
         if rb:
-            lo, hi = ui.get("read_safe", (1, 0))
-            for i in range(lo, min(hi + 1, len(payload), len(rb))):
-                payload[i] = rb[i]
-            # FIX: keep the controller's KP/KI/torque-increase/slope instead
-            # of resetting them to template defaults on every step write.
-            if ui["rtype"] == "1":
-                for w, r in TS_READ_EXTRA.items():
-                    if r < len(rb) and w < len(payload) and rb[r] != "":
-                        payload[w] = rb[r]
+            self._carry_readback(payload, rb, ui["rtype"], ui.get("read_safe", (1, 0)))
         if ui["rtype"] == "2":
             # FIX: formula from the controller, REC bits only on FW >= 2.004
             if self.formula:
@@ -48,9 +55,13 @@ class CommandsMixin:
             raw = ui["vars"][label].get().strip()
             if kind == "choice":
                 raw = choices.get(raw, raw)
+            elif ui["rtype"] == "1" and label in TS_TORQUE_FIELDS:
+                # shown in the controller's unit, sent in kgf.cm
+                ui["vars"][label].set(fmt_field(raw, kind, decimals(self.shown_unit)))
+                raw = display_to_wire(raw, self.shown_unit)
             else:
                 raw = fmt_field(raw, kind, spec)
-            ui["vars"][label].set(raw if kind != "choice" else ui["vars"][label].get())
+                ui["vars"][label].set(raw)
             while len(payload) <= pidx:
                 payload.append("0")
             payload[pidx] = raw
@@ -82,11 +93,14 @@ class CommandsMixin:
             r = fnum(v["RPM"].get(), -1)
             if r >= 0 and not (lo_r <= r <= hi_r):
                 problems.append(f"RPM {r:g} is outside this tool's range {lo_r:g}-{hi_r:g}")
-        for name in ("Torque condition", "HI Torque", "LO Torque"):
+        unit = self.shown_unit
+        for name in TS_TORQUE_FIELDS:
             if name in v:
                 t = fnum(v[name].get(), -1)
-                if t > 0 and not (lo_t <= t <= hi_t):
-                    problems.append(f"{name} {t:g} is outside this tool's range {lo_t:g}-{hi_t:g}")
+                if t > 0 and not (lo_t <= to_wire(t, unit) <= hi_t):
+                    problems.append(
+                        f"{name} {t:g} {unit} is outside this tool's range "
+                        f"{wire_to_display(lo_t, unit)}-{wire_to_display(hi_t, unit)} {unit}")
         return problems
 
     def _write_params(self, ui):
@@ -98,8 +112,17 @@ class CommandsMixin:
         for label, _pidx, kind, _ch, spec, lo, hi in ui["map"]:
             if kind == "choice":
                 continue
-            ui["vars"][label].set(fmt_field(ui["vars"][label].get(), kind, spec))
-            err = validate_field(ui["vars"][label].get(), kind, lo, hi)
+            value = ui["vars"][label].get()
+            if ui["rtype"] == "1" and label in TS_TORQUE_FIELDS:
+                # the limits are kgf.cm: check the value that will be sent
+                ui["vars"][label].set(fmt_field(value, kind, decimals(self.shown_unit)))
+                value = display_to_wire(ui["vars"][label].get(), self.shown_unit)
+            else:
+                ui["vars"][label].set(fmt_field(value, kind, spec))
+                value = ui["vars"][label].get()
+            err = validate_field(value, kind, lo, hi)
+            if err and ui["rtype"] == "1" and label in TS_TORQUE_FIELDS:
+                err += " kgf.cm"
             if err:
                 problems.append(f"\u2022 {label}: {err}")
         problems += [f"\u2022 {p}" for p in self._check_limits(ui)]
