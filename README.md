@@ -1,4 +1,4 @@
-# KL-TCG Studio
+# KL-TCG Studio (Digital Screwdriver)
 
 A desktop data logger and programming tool for **Kilews KL-TCG torque controllers** (electric screwdrivers).
 It talks to the controller over RS-232 / USB-serial (or a serial-over-TCP bridge), shows every tightening result
@@ -37,8 +37,8 @@ using the controller's small front panel.
 Python 3.9+ (tested on 3.11, Windows 10).
 
 ```bash
-git clone https://github.com/<your-user>/kltcg-studio.git
-cd kltcg-studio
+git clone https://github.com/gokul0pv/Digital-Screwdriver.git
+cd Digital-Screwdriver
 pip install -r requirements.txt
 ```
 
@@ -97,7 +97,7 @@ tests/                     unit + UI tests, contrast audit, screenshot driver
 docs/                      PROTOCOL.md, CHANGELOG.md, screenshots
 ```
 
-The serial protocol is documented in [docs/PROTOCOL.md](docs/PROTOCOL.md).
+The command set follows the Kilews KL-TCG hardware manual and was verified on a real controller. It is documented in [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 ## Tests
 

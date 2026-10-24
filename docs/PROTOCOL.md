@@ -1,6 +1,6 @@
 # KL-TCG serial protocol (as implemented in KL-TCG Studio)
 
-Worked out from captured controller traffic and checked against a real KL-TCG controller.
+Commands follow the Kilews KL-TCG hardware manual; frame details were checked against captured traffic from a real KL-TCG controller.
 Source of truth for the code is `kltcg_studio.py` (`ProtocolEngine`).
 
 ## Transport
