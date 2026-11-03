@@ -59,8 +59,14 @@ class SettingsMixin:
             text_color=TEXT, border_width=0)
         self.set_tabs._segmented_button.configure(font=F(13, "semibold"), height=34)
         self.set_tabs.pack(fill="both", expand=True)
-        for t in ("Device", "Tightening Step", "Program", "Job Sequence", "Security"):
+        for t in ("Connection", "Device", "Tightening Step", "Program", "Job Sequence",
+                  "Security"):
             self.set_tabs.add(t)
+        self.set_tabs.set("Device")
+        conn = ctk.CTkScrollableFrame(self.set_tabs.tab("Connection"),
+                                      fg_color="transparent")
+        conn.pack(fill="both", expand=True)
+        self._build_connection_tab(conn)
 
         dev = ctk.CTkScrollableFrame(self.set_tabs.tab("Device"), fg_color="transparent")
         dev.pack(fill="both", expand=True)

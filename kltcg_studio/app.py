@@ -1,5 +1,15 @@
 """Application class (assembled from the page/logic mixins) and the entry point."""
 
+if __name__ == "__main__" and not __package__:
+    # started as a plain file (e.g. VS Code "Run Python File"): the relative
+    # imports below need the package, so start it through the package instead
+    import os
+    import runpy
+    import sys
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    runpy.run_module("kltcg_studio", run_name="__main__")
+    raise SystemExit
+
 import customtkinter as ctk
 import os
 from .logic.commands import CommandsMixin
@@ -9,6 +19,8 @@ from .logic.recording import RecordingMixin
 from .logic.session import SessionMixin
 from .logic.torque import TorqueMixin
 from .ui.advanced import AdvancedMixin
+from .ui.connecting import ConnectingMixin
+from .ui.connection_tab import ConnectionTabMixin
 from .ui.auth import AuthMixin
 from .ui.dashboard import DashboardMixin
 from .ui.operator import OperatorMixin
@@ -21,8 +33,9 @@ from .ui.topbar import TopbarMixin
 
 class KLTCGStudio(
     ShellMixin, AuthMixin, TopbarMixin, DashboardMixin, DataLogMixin, ScanMixin,
-    OperatorMixin, SettingsMixin, AdvancedMixin, ConnectionMixin, ReceiverMixin,
-    CommandsMixin, TorqueMixin, SessionMixin, RecordingMixin,
+    OperatorMixin, SettingsMixin, ConnectionTabMixin, AdvancedMixin, ConnectingMixin,
+    ConnectionMixin, ReceiverMixin, CommandsMixin, TorqueMixin, SessionMixin,
+    RecordingMixin,
 ):
     """The application: state lives here, behaviour lives in the mixins."""
 
@@ -57,6 +70,8 @@ def main():
         app._sync_mode()
     if args.connect:
         root.after(400, app._connect)
+    else:   # find the controller's port and connect, behind the start-up screen
+        root.after(300, app.start_auto_connect)
     root.protocol("WM_DELETE_WINDOW", app.on_close)
     root.mainloop()
 

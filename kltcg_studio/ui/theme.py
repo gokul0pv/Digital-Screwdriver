@@ -76,12 +76,11 @@ def col(c):
         return c[1] if ctk.get_appearance_mode() == "Dark" else c[0]
     return c
 
-# Fonts are chosen at start-up by setup_fonts(): Apple's SF Pro when it is
-# installed, otherwise the bundled Inter (fonts/, SIL Open Font License, made
-# to look like SF Pro), otherwise Segoe UI.
-FONT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "fonts")
-UI_FONTS = ("SF Pro Display", "SF Pro Text", "SF Pro", "Inter",
-            "Segoe UI Variable Display", "Segoe UI", "Helvetica Neue", "Arial")
+# Fonts are chosen at start-up by setup_fonts(): Windows 11's Segoe UI
+# Variable when it is installed, otherwise Windows 10's Segoe UI. Both come
+# with Windows, so nothing is bundled.
+UI_FONTS = ("Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI",
+            "Helvetica Neue", "Arial")
 UI_FONT = "Segoe UI"
 SEMI_FONT = ("Segoe UI Semibold", "normal")    # family, weight for semibold
 MONO = "Consolas" if os.name == "nt" else "DejaVu Sans Mono"
@@ -92,23 +91,15 @@ R_LG, R_MD, R_SM = 24, 16, 12  # One UI-style generous rounding
 def setup_fonts(root):
     """Pick the UI font once a Tk root exists and make it the default."""
     global UI_FONT, SEMI_FONT, MONO
-    if os.name == "nt" and os.path.isdir(FONT_DIR):
-        import ctypes
-        for name in os.listdir(FONT_DIR):
-            if name.lower().endswith((".ttf", ".otf")):
-                try:   # FR_PRIVATE: visible to this app only, nothing installed
-                    ctypes.windll.gdi32.AddFontResourceExW(
-                        os.path.join(FONT_DIR, name), 0x10, 0)
-                except Exception:
-                    pass
     from tkinter import font as tkfont
     fams = set(tkfont.families(root))
     UI_FONT = next((f for f in UI_FONTS if f in fams), "TkDefaultFont")
-    semi = {"Inter": "Inter SemiBold", "Segoe UI": "Segoe UI Semibold",
-            "SF Pro Display": "SF Pro Display Semibold",
-            "SF Pro Text": "SF Pro Text Semibold"}.get(UI_FONT)
-    SEMI_FONT = (semi, "normal") if semi in fams else (UI_FONT, "bold")
-    MONO = next((f for f in ("SF Mono", "Cascadia Mono", "Consolas", "Courier New")
+    # Windows lists the semibold face as its own family; long names are cut
+    # at 31 characters ("Segoe UI Variable Display Semib")
+    semi = next((f for f in sorted(fams)
+                 if f.startswith(UI_FONT + " Semib")), None)
+    SEMI_FONT = (semi, "normal") if semi else (UI_FONT, "bold")
+    MONO = next((f for f in ("Cascadia Mono", "Consolas", "Courier New")
                  if f in fams), "TkFixedFont")
     ctk.ThemeManager.theme["CTkFont"]["family"] = UI_FONT
 

@@ -27,7 +27,7 @@ _cwd = os.getcwd()
 os.chdir(TMP)                 # kltcg_studio writes logs/ and XMLFiles/ relative to cwd
 from kltcg_studio import config  # noqa: E402
 from kltcg_studio.app import KLTCGStudio  # noqa: E402
-from kltcg_studio.protocol import constants, engine, frames, units  # noqa: E402
+from kltcg_studio.protocol import constants, detect, engine, frames, units  # noqa: E402
 from kltcg_studio.ui import theme, widgets  # noqa: E402
 config.CONFIG_PATH = os.path.join(TMP, "kltcg_studio.json")
 config.DATA_DIR = TMP
@@ -372,6 +372,89 @@ class TorqueUnits(AppCase):
         self.assertIn("Load", self.app.op_note.cget("text"))
 
 
+class AutoConnect(AppCase):
+    """Start-up: find the port, connect, close the Connecting screen."""
+
+    DEAD = "socket://127.0.0.1:1"            # nothing listens here
+
+    def pump_until(self, cond, seconds):
+        for _ in range(int(seconds / 0.1)):
+            if cond():
+                return True
+            K.pump(self.root, 0.1)
+        return cond()
+
+    def test_probe_finds_the_controller_only(self):
+        self.sim, port = K.start_sim(60)
+        url = f"socket://127.0.0.1:{port}"
+        self.assertFalse(detect.probe(self.DEAD, 115200))
+        self.assertEqual(detect.find_controller([self.DEAD, url], 115200), url)
+
+    def test_finds_port_connects_and_closes_the_start_screen(self):
+        self.sim, port = K.start_sim(60)
+        url = f"socket://127.0.0.1:{port}"
+        self.app._show_connecting()
+        self.assertTrue(self.app.splash.winfo_exists())
+        self.app._auto_connect(ports=[self.DEAD, url])
+        self.assertTrue(self.pump_until(lambda: self.app.engine.running, 8))
+        self.assertIn("Connected", self.app.conn_lbl.cget("text"))
+        self.assertTrue(self.pump_until(lambda: self.app.splash is None, 2))
+        self.assertEqual(self.app.port_var.get(), url)
+        self.assertEqual(config.load_config()["conn_port"], url)   # tried first next time
+        self.assertNoErrors()
+
+    def test_not_found_keeps_trying(self):
+        self.app._show_connecting()
+        self.app._auto_connect(ports=[self.DEAD])
+        self.assertTrue(self.pump_until(lambda: not self.app._detecting, 5))
+        self.assertEqual(self.app.conn_lbl.cget("text"), "Controller not found")
+        self.assertEqual(self.app.splash_title.cget("text"), "Controller not found")
+        self.assertTrue(self.app._jobs.get("autoconn"))            # retry scheduled
+        self.app._hide_connecting()                                # carry on offline
+        self.assertIsNone(self.app.splash)
+        self.app._disconnect()                                     # stops retrying
+        self.assertFalse(self.app._jobs.get("autoconn"))
+        self.assertNoErrors()
+
+    def test_lost_link_reconnects(self):
+        self.connect(interval=60)
+        self.assertIn("Connected", self.app.conn_lbl.cget("text"))
+        self.sim.drop_client()                                     # cable pulled
+        self.assertTrue(self.pump_until(
+            lambda: self.app.conn_lbl.cget("text") == "Connection lost", 3))
+        self.assertTrue(self.pump_until(lambda: self.app.engine.running, 6))
+        self.assertIn("Connected", self.app.conn_lbl.cget("text"))
+        self.assertNoErrors()
+
+    def test_connection_settings_left_the_top_bar(self):
+        self.app.show_page("Dashboard")
+        K.pump(self.root, 0.2)
+        self.assertFalse(self.app.btn_conn.winfo_viewable())
+        self.assertTrue(self.app.status_pill.winfo_viewable())
+        self.app._open_connection_settings()
+        K.pump(self.root, 0.2)
+        self.assertEqual(self.app.set_tabs.get(), "Connection")
+        self.assertTrue(self.app.btn_conn.winfo_viewable())
+
+    def test_operator_profile_save_and_load(self):
+        ov = self.app.op_vars
+        self.app.op_unit_var.set("lbf.in")
+        for k, v in (("Set Torque", "2.66"), ("HI Torque", "3.47"),
+                     ("LO Torque", "1.74"), ("RPM", "900")):
+            ov[k].set(v)
+        profile = {"Torque Unit": self.app.op_unit_var, **ov}
+        self.app._save_profile("Torque Setup", profile)
+        self.app.op_unit_var.set("kgf.cm")
+        for k in ov:
+            ov[k].set("")
+        self.app._load_profile("Torque Setup", profile)
+        self.assertEqual(self.app.op_unit_var.get(), "lbf.in")
+        self.assertEqual((ov["Set Torque"].get(), ov["RPM"].get()), ("2.66", "900"))
+        texts = [K.label(b) for b in K.all_buttons(self.app.pages["Torque Setup"])]
+        self.assertIn("Save Profile", texts)
+        self.assertIn("Load Profile", texts)
+
+
 class Roles(AppCase):
     def test_default_passwords(self):
         self.assertTrue(self.app._check_password("1234", "operator"))
@@ -406,8 +489,10 @@ class Roles(AppCase):
 
 class Tester(AppCase):
     PAGES = ["Dashboard", "Data Log", "Torque Setup", "Settings", "Advanced"]
-    TABS = ["Device", "Tightening Step", "Program", "Job Sequence", "Security"]
-    SKIP = ("Connect", "Disconnect")
+    TABS = ["Connection", "Device", "Tightening Step", "Program", "Job Sequence",
+            "Security"]
+    # Find controller would probe this PC's real serial ports
+    SKIP = ("Connect", "Disconnect", "Find controller")
 
     def views(self):
         for page in self.PAGES:
@@ -478,7 +563,7 @@ class Tester(AppCase):
             for name in ("scan_entry", "banner", "kpi_box", "count_card"):
                 self.assertTrue(getattr(self.app, name).winfo_ismapped(),
                                 f"{name} hidden at {w}x{h}")
-            b = self.app.btn_conn
+            b = self.app.theme_btn
             report[(w, h)] = (b.winfo_width(), b.winfo_height(),
                               self.app.autoscale.current, self.app.layout, cut)
         self.assertNoErrors()
@@ -591,9 +676,11 @@ class Redesign(AppCase):
         self.assertEqual(self.app.chart.canvas.cget("bg"), theme.CARD[0])
         self.assertNoErrors()
 
-    def test_font_is_apple_like(self):
-        # SF Pro when installed, otherwise the bundled Inter
-        self.assertIn(theme.UI_FONT, ("SF Pro Display", "SF Pro Text", "SF Pro", "Inter"))
+    def test_font_is_windows_ui_font(self):
+        # Segoe UI Variable on Windows 11, Segoe UI on Windows 10
+        self.assertIn(theme.UI_FONT, ("Segoe UI Variable Display",
+                                      "Segoe UI Variable Text", "Segoe UI"))
+        self.assertTrue(theme.SEMI_FONT[0].startswith(theme.UI_FONT))
 
 
 class Round6(AppCase):

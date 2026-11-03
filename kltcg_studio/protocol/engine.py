@@ -115,9 +115,12 @@ class ProtocolEngine:
             try:
                 chunk = self.tp.read()
             except Exception as exc:
-                self.q.put(("err", f"read error: {exc}"))
-                time.sleep(0.4)
-                continue
+                # cable pulled, adapter removed or controller off: tell the
+                # app, which reconnects as soon as the controller is back
+                if self.running:
+                    self.running = False
+                    self.q.put(("lost", str(exc)))
+                return
             if not chunk:
                 continue
             self.buf += chunk

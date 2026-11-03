@@ -1,6 +1,17 @@
 # Changelog
 
 ```
+v8:
+  * Connects by itself: at start-up a Connecting screen shows while the app
+    tries each serial port (the last good one first) and connects to the
+    one the controller answers on; it closes once connected. A dropped link
+    (cable pulled, controller off) is detected and reconnected.
+  * Connection controls moved from the top bar to Settings > Connection.
+    The top bar keeps only the status pill (click it to open that tab).
+  * Operators can save and load Torque Setup profiles.
+  * Font: Windows' own UI font (Segoe UI Variable on Windows 11, Segoe UI
+    on Windows 10). The bundled Inter font is gone.
+
 v7:
   * FIX: torque values were wrong after switching the controller to another
     unit. Step torque is kgf.cm on the wire whatever unit the controller

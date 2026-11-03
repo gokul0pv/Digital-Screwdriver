@@ -3,7 +3,7 @@
 import customtkinter as ctk
 import tkinter as tk
 from ..protocol.units import SETTING_UNITS, WIRE_UNIT, decimals, from_wire
-from .theme import F, MUTED, PINK, SECTION_GAP, caption, pill, warn_button
+from .theme import F, MUTED, PINK, SECTION_GAP, caption, ghost, pill, warn_button
 from .widgets import FormRow
 
 # the operator's fields, in screen order
@@ -60,6 +60,14 @@ class OperatorMixin:
              command=self._op_load).pack(side="left")
         warn_button(row, text="Write to controller", width=200,
                     command=self._op_write).pack(side="left", padx=8)
+        # the unit comes first in the file, so loading sets it before the values
+        profile = {"Torque Unit": self.op_unit_var, **self.op_vars}
+        ghost(row, text="Save Profile", width=130,
+              command=lambda: self._save_profile("Torque Setup", profile)
+              ).pack(side="left", padx=(8, 4))
+        ghost(row, text="Load Profile", width=130,
+              command=lambda: self._load_profile("Torque Setup", profile)
+              ).pack(side="left")
         self.op_note = ctk.CTkLabel(body, text="", font=F(12), text_color=MUTED,
                                     anchor="w", justify="left")
         self.op_note.pack(anchor="w", fill="x", pady=(10, SECTION_GAP))

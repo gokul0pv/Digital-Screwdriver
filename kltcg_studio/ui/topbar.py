@@ -1,18 +1,24 @@
-"""Top bar: connection mode, port list, connect button."""
+"""Top bar: brand, clock, connection status and the theme switch."""
 
 import customtkinter as ctk
-import tkinter as tk
-from .theme import ACCENT_FILL, BAD, CARD, F, FAINT, FIELD, GOOD, GOOD_SOFT, MUTED, PANEL, R_SM, SECONDARY, TEXT, ghost, icon, menu_style, pill
-from .widgets import Entry
-from ..protocol.transport import serial
+from .theme import ACCENT, ACCENT_FILL, ACCENT_SOFT, BAD, BAD_SOFT, CARD, F, FAINT, GOOD, GOOD_SOFT, MUTED, PANEL, SECONDARY, TEXT, ghost, icon
+
+# status pill colours: (pill fill, dot and text colour)
+LINK_STYLES = {
+    "ok": (GOOD_SOFT, GOOD),        # connected
+    "busy": (ACCENT_SOFT, ACCENT),  # searching / connecting
+    "bad": (BAD_SOFT, BAD),         # not found / connection lost
+    "off": (CARD, MUTED),           # disconnected on purpose
+}
 
 
 class TopbarMixin:
-    """Top bar: connection mode, port list, connect button."""
+    """Top bar: brand, clock, connection status and the theme switch.
 
-    # ==================================================================
-    #  Top bar - now also carries the connection controls
-    # ==================================================================
+    The connection is made automatically at start-up; its settings live on
+    the Settings > Connection tab. The status pill always shows the link and
+    opens that tab when clicked."""
+
     def _build_topbar(self):
         top = ctk.CTkFrame(self.root, corner_radius=0, fg_color=PANEL, height=78)
         top.pack(fill="x")
@@ -38,50 +44,26 @@ class TopbarMixin:
                                       font=F(11), text_color=FAINT)
         self.brand_sub.pack(anchor="w")
 
-        # ---- connection controls, grouped in one soft panel ------------
-        self.mode_var = tk.StringVar(value="Serial (RS-232)")
-        ports = self._ports()
-        self.port_var = tk.StringVar(value=ports[0])
-        self.baud_var = tk.StringVar(value="115200")
-        self.host_var = tk.StringVar(value="192.168.0.7")
-        self.tcpport_var = tk.StringVar(value="23")
-
-        conn = ctk.CTkFrame(top, fg_color=CARD, corner_radius=26)
-        conn.pack(side="left", pady=14)
-        ctk.CTkOptionMenu(conn, values=["Serial (RS-232)", "Ethernet (TCP)"],
-                          variable=self.mode_var, command=lambda _: self._sync_mode(),
-                          width=150, height=36, **menu_style()
-                          ).pack(side="left", padx=(8, 6), pady=7)
-        self.dynamic_area = ctk.CTkFrame(conn, fg_color="transparent")
-        self.dynamic_area.pack(side="left")
-        ghost(conn, text="\u21bb", width=36, height=36, corner_radius=18,
-              command=self._refresh_ports).pack(side="left", padx=6)
-        self.btn_conn = pill(conn, text="Connect", width=108, height=36,
-                             command=self._connect)
-        self.btn_conn.pack(side="left", padx=(2, 6))
-        self.btn_disc = ghost(conn, text="Disconnect", width=112, height=36,
-                              text_color=BAD, state="disabled", command=self._disconnect)
-        self.btn_disc.pack(side="left", padx=(0, 8))
-
         # theme switch, status pill and clock pinned right
         dark = ctk.get_appearance_mode() == "Dark"
-        self.theme_btn = ghost(top, text="\u2600" if dark else "\u263e", width=42,
+        self.theme_btn = ghost(top, text="☀" if dark else "☾", width=42,
                                height=42, corner_radius=21, font=F(18),
                                command=self._toggle_theme)
         self.theme_btn.pack(side="right", padx=(8, 24))
         self.status_pill = ctk.CTkFrame(top, fg_color=CARD, corner_radius=21,
-                                        height=42)
+                                        height=42, cursor="hand2")
         self.status_pill.pack(side="right", padx=(8, 0))
-        self.dot = ctk.CTkLabel(self.status_pill, text="\u25cf", font=F(12),
-                                text_color=FAINT)
+        self.dot = ctk.CTkLabel(self.status_pill, text="●", font=F(12),
+                                text_color=FAINT, cursor="hand2")
         self.dot.pack(side="left", padx=(16, 6), pady=8)
         self.conn_lbl = ctk.CTkLabel(self.status_pill, text="Disconnected",
-                                     font=F(12, "semibold"), text_color=MUTED)
+                                     font=F(12, "semibold"), text_color=MUTED,
+                                     cursor="hand2")
         self.conn_lbl.pack(side="left", padx=(0, 18))
+        for w in (self.status_pill, self.dot, self.conn_lbl):
+            w.bind("<Button-1>", lambda _e: self._open_connection_settings())
         self.clock_lbl = ctk.CTkLabel(top, text="", font=F(12), text_color=FAINT)
         self.clock_lbl.pack(side="right", padx=(0, 6))
-
-        self._sync_mode()
 
     def _layout_topbar(self, mode):
         """Hide the brand subtitle and the clock when space is short."""
@@ -93,54 +75,19 @@ class TopbarMixin:
         else:
             self.brand_sub.pack_forget()
             self.clock_lbl.pack_forget()
-        if mode != "wide":
+        if mode == "narrow":
             self.brand.pack_forget()
-            self.conn_lbl.pack_forget()          # status dot only
-        else:
-            if not self.brand.winfo_ismapped():
-                self.brand.pack(side="left", padx=(0, 18), after=self.badge)
-            if not self.conn_lbl.winfo_ismapped():
-                self.conn_lbl.pack(side="left", padx=(0, 18))
+        elif not self.brand.winfo_ismapped():
+            self.brand.pack(side="left", padx=(0, 18), after=self.badge)
 
-    def _set_conn_state(self, connected, label):
-        if connected:
-            self.status_pill.configure(fg_color=GOOD_SOFT)
-            self.dot.configure(text_color=GOOD)
-            self.conn_lbl.configure(text=label, text_color=GOOD)
-        else:
-            self.status_pill.configure(fg_color=CARD)
-            self.dot.configure(text_color=FAINT)
-            self.conn_lbl.configure(text=label, text_color=MUTED)
+    def _set_link_status(self, state, text):
+        """state: ok | busy | bad | off (see LINK_STYLES)."""
+        fill, ink = LINK_STYLES[state]
+        self.status_pill.configure(fg_color=fill)
+        self.dot.configure(text_color=ink)
+        self.conn_lbl.configure(text=text, text_color=ink)
 
-    def _sync_mode(self):
-        for w in self.dynamic_area.winfo_children():
-            w.destroy()
-        if self.mode_var.get().startswith("Serial"):
-            self.port_menu = ctk.CTkComboBox(
-                self.dynamic_area, values=self._ports(), variable=self.port_var,
-                width=126, height=34, border_color=FIELD, **menu_style())
-            self.port_menu.pack(side="left", padx=(0, 6))
-            ctk.CTkOptionMenu(self.dynamic_area, values=["115200", "9600"],
-                              variable=self.baud_var, width=96, height=34,
-                              **menu_style()).pack(side="left")
-        else:
-            Entry(self.dynamic_area, textvariable=self.host_var, width=126,
-                         height=34, corner_radius=R_SM, fg_color=FIELD,
-                         border_color=FIELD, font=F(13)).pack(side="left", padx=(0, 6))
-            Entry(self.dynamic_area, textvariable=self.tcpport_var, width=78,
-                         height=34, corner_radius=R_SM, fg_color=FIELD,
-                         border_color=FIELD, font=F(13)).pack(side="left")
-
-    def _ports(self):
-        if serial is None:
-            return ["(pyserial missing)"]
-        p = [x.device for x in serial.tools.list_ports.comports()]
-        return p or ["(type a port)"]
-
-    def _refresh_ports(self):
-        if not self.mode_var.get().startswith("Serial"):
-            return
-        p = self._ports()
-        self.port_menu.configure(values=p)
-        if self.port_var.get() not in p:
-            self.port_var.set(p[0])
+    def _open_connection_settings(self):
+        self.show_page("Settings")
+        if self._current_page == "Settings":
+            self.set_tabs.set("Connection")

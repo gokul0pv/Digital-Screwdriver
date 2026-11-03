@@ -28,6 +28,12 @@ class ReceiverMixin:
                             self._cons(f"TX [{src}] {frame}", "tx")
                 elif kind == "err":
                     self._cons(item[1], "err")
+                elif kind == "detect_try":
+                    self._on_detect_try(item[1])
+                elif kind == "detect":
+                    self._on_detect(item[1], item[2])
+                elif kind == "lost":
+                    self._on_lost(item[1])
         except queue.Empty:
             pass
         self._jobs["pump"] = self.root.after(60, self._pump)

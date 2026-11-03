@@ -19,7 +19,7 @@ using the controller's small front panel.
   (`<barcode>_<timestamp>.xml`). Barcode format (length, prefix, upper-case) is checked before a part is accepted.
 - **Two user levels, two passwords**
   - *Operator*: the **Torque Setup** page only - set torque, HI / LO torque, torque unit and RPM of the step the
-    controller is running. Load reads them from the controller, Write sends them back.
+    controller is running. Load reads them from the controller, Write sends them back, and profiles save and load.
   - *Engineer*: everything, including controller settings, tightening step, program, job sequence (50 sequences)
     and the raw console. Value-range validation means a bad value is never sent. Profiles save and load as JSON.
 - **Torque units done right** - the controller keeps step torque in kgf.cm internally whatever unit it shows.
@@ -27,8 +27,14 @@ using the controller's small front panel.
   and out, so what you type and read matches the controller's own screen.
 - **Raw console** - send and inspect protocol frames for diagnosis.
 - **Robust link** - duplicate results are filtered (the controller repeats a result until the PC acknowledges it) and every frame sent carries a valid checksum and key.
-- **UI** - light and dark themes, collapsible sidebar, scales from small panel PCs to 4K, text colours checked against
+- **Connects by itself** - finds the controller's serial port at start-up, shows a Connecting screen until it
+  is connected, and reconnects when the cable is pulled and plugged back in.
+- **UI** - Windows' own font (Segoe UI Variable on Windows 11, Segoe UI on Windows 10), light and dark themes, collapsible sidebar, scales from small panel PCs to 4K, text colours checked against
   WCAG contrast.
+
+| Start-up: connecting | Settings > Connection |
+|---|---|
+| ![Connecting](docs/screenshots/connecting.png) | ![Connection](docs/screenshots/settings-connection.png) |
 
 | Torque Setup (operator) | Dashboard (dark) |
 |---|---|
@@ -55,14 +61,17 @@ pip install -r requirements.txt
 ## How to use
 
 1. **Connect the controller** with an RS-232 / USB-serial cable.
-2. Start the app:
+2. Start the app with `python main.py`. A **Connecting** screen appears while the app tries each serial port
+   (the last one that worked first) and connects to the one the screwdriver answers on. The screen closes by
+   itself once connected. If no controller answers, it keeps trying every few seconds;
+   *Continue without controller* opens the app anyway.
+3. The status pill at the top right always shows the link: *Searching*, *Connected · COM10*,
+   *Controller not found* or *Connection lost*. A dropped link reconnects by itself. Click the pill to open
+   **Settings > Connection** (engineer), where the port, baud rate or an Ethernet (TCP) link can be set by hand.
    ```bash
-   python main.py                      # then pick the port in the top bar
-   python main.py --port COM6 --connect
-   python main.py --tcp 192.168.1.50:4001 --connect   # serial-over-TCP bridge
+   python main.py --port COM6 --connect                # skip the search, use this port
+   python main.py --tcp 192.168.1.50:4001 --connect    # serial-over-TCP bridge
    ```
-3. In the top bar choose **Serial** (port + baud, default 115200) or **Ethernet (TCP)**, then press **Connect**.
-   The status pill turns green when the controller answers.
 4. **Operator**: on the *Dashboard* scan the part's barcode (the field is always ready) and tighten. Each result
    appears on the big card, in the counters and in *Data Log*. Results are saved automatically.
 5. **Sign in** with the button at the bottom of the sidebar. Choose *Operator* or *Engineer* and enter that
@@ -98,9 +107,10 @@ kltcg_studio/
     units.py               torque unit codes and kgf.cm conversions
     frames.py              parse / format / validate frames (pure functions)
     transport.py           serial and TCP behind one interface
+    detect.py              find the controller's serial port
     engine.py              receive thread, acknowledgements, command sending
   logic/
-    connection.py          connect / disconnect
+    connection.py          automatic port search, connect / disconnect, reconnect
     torque.py              torque unit, dashboard set point, operator torque setup
     receiver.py            incoming frame -> UI and log updates
     commands.py            build and send controller write/read commands
@@ -109,6 +119,8 @@ kltcg_studio/
   ui/
     theme.py               colours, fonts, icons
     widgets.py             tiles, status banner, torque chart, form rows, auto-scale
+    connecting.py          start-up "Connecting" screen
+    connection_tab.py      Settings > Connection
     shell.py topbar.py dashboard.py datalog.py operator.py settings.py advanced.py
     scanning.py auth.py    (auth.py: operator / engineer sign-in)
 tests/                     unit + UI tests, contrast audit, screenshot driver
@@ -120,7 +132,7 @@ The command set follows the Kilews KL-TCG hardware manual and was verified on a 
 ## Tests
 
 ```bash
-python -m unittest tests.test_studio -v     # 46 tests: protocol frames, unit conversion, roles,
+python -m unittest tests.test_studio -v     # 52 tests: protocol frames, unit conversion, roles, port search,
                                             # operator torque setup end-to-end, every button A-Z / Z-A,
                                             # screen sizes 760x520 -> 3840x2160, CSV/XML output
 python tests/contrast_audit.py              # text contrast, light and dark
@@ -135,4 +147,4 @@ Python, CustomTkinter / Tkinter, pyserial, threading + queues for the I/O thread
 
 ## License
 
-MIT (c) 2026 Gokul PV. The bundled Inter font is under the SIL Open Font License (`fonts/Inter-LICENSE.txt`).
+MIT (c) 2026 Gokul PV.

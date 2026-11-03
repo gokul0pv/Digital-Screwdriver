@@ -68,6 +68,13 @@ def main():
     app._sync_mode()
     app.host_var.set("127.0.0.1")
     app.tcpport_var.set(str(port))
+    # the start-up screen, as it looks while the port search runs
+    root.geometry(f"{sizes[0][0]}x{sizes[0][1]}+0+0")
+    app._show_connecting()
+    app._link_busy("Looking on COM10…")
+    K.pump(root, 1.5)
+    capture(root, os.path.join(out, "connecting.png"))
+    print("saved connecting.png")
     app._connect()
     K.pump(root, 8)
     for w, h in sizes:
@@ -77,7 +84,7 @@ def main():
         K.pump(root, 1.5)
         pages = [
             ("Dashboard", None), ("Data Log", None), ("Torque Setup", None),
-            ("Settings", "Device"),
+            ("Settings", "Connection"), ("Settings", "Device"),
             ("Settings", "Job Sequence"), ("Advanced", None)]
         for theme in ("light", "dark"):
             app._set_theme(theme)

@@ -58,6 +58,9 @@ class ShellMixin:
         self.setpoint = None           # that step's torque / HI / LO / RPM
         self._sp_wait = None           # ("2", prog) or ("1", step) being read
         self._op_loading = False
+        self._detecting = False        # a port search is running
+        self._manual_off = False       # Disconnect pressed: no auto-reconnect
+        self.splash = None             # the start-up "Connecting" screen
         self.xml_fh = None
         self.xml_file_path = ""
         self.cfg = config.load_config()
@@ -202,8 +205,6 @@ class ShellMixin:
         self.lock_btn.pack(side="bottom", fill="x", padx=14, pady=(6, 22))
         self.rail_rule = ctk.CTkFrame(self.rail, fg_color=BORDER, height=1)
         self.rail_rule.pack(side="bottom", fill="x", padx=22, pady=(0, 6))
-        # kept for the connection code; the top-bar status pill shows the link
-        self.rail_note = ctk.CTkLabel(self.rail, text="")
         self._apply_sidebar(animate=False)
         self.show_page("Dashboard")
 
