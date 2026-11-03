@@ -49,17 +49,18 @@ class DashboardMixin:
 
         # what the tool is set to, next to the key figures of the last tightening
         self.kpi_box = ctk.CTkFrame(self.dash, fg_color="transparent")
-        self.t_set = Tile(self.kpi_box, "Set torque", BUBBLE_PINK, TINT_PINK, icon="◎",
-                          ink=PINK)
-        self.t_unit = Tile(self.kpi_box, "Torque unit", BUBBLE_PINK, TINT_PINK, icon="⇄",
-                           ink=PINK)
-        self.t_torque = Tile(self.kpi_box, "Torque", BUBBLE_BLUE, TINT_BLUE, icon="↻",
-                             ink=ACCENT)
+        self.t_set = Tile(self.kpi_box, "Set torque", BUBBLE_PINK, TINT_PINK,
+                          glyph="target", ink=PINK)
+        self.t_unit = Tile(self.kpi_box, "Torque unit", BUBBLE_PINK, TINT_PINK,
+                           glyph="swap", ink=PINK)
+        self.t_torque = Tile(self.kpi_box, "Torque", BUBBLE_BLUE, TINT_BLUE,
+                             glyph="rotate", ink=ACCENT)
         self.t_screw = Tile(self.kpi_box, "Screw count", BUBBLE_PURPLE, TINT_PURPLE,
-                            icon="#", ink=PURPLE)
-        self.t_time = Tile(self.kpi_box, "Time", BUBBLE_TEAL, TINT_TEAL, icon="◔", ink=TEAL)
-        self.t_thread = Tile(self.kpi_box, "Thread", BUBBLE_ORANGE, TINT_ORANGE, icon="≋",
-                             ink=ORANGE)
+                            glyph="screw", ink=PURPLE)
+        self.t_time = Tile(self.kpi_box, "Time", BUBBLE_TEAL, TINT_TEAL,
+                           glyph="clock", ink=TEAL)
+        self.t_thread = Tile(self.kpi_box, "Thread", BUBBLE_ORANGE, TINT_ORANGE,
+                             glyph="wave", ink=ORANGE)
         self.kpi_tiles = [self.t_torque, self.t_screw, self.t_time, self.t_thread]
         self.kpi_grid = [self.t_set, self.t_torque, self.t_unit,
                          self.t_screw, self.t_time, self.t_thread]

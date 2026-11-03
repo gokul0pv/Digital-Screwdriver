@@ -5,7 +5,7 @@ import tkinter as tk
 import math
 from ..protocol.constants import TOOL_STOP
 from ..protocol.frames import fmt_field, validate_field
-from .theme import ACCENT, ACCENT_FILL, ACCENT_SOFT, BAD, BORDER, CARD, CARD_ALT, F, FAINT, FIELD, FIELD_H, MUTED, NG_FILL, OKALL_FILL, OK_FILL, REV_FILL, R_LG, R_MD, R_SM, SECONDARY_H, TEXT, TINT_BLUE, UI_FONT, caption, col, field_label, ghost, h2, menu_style
+from .theme import ACCENT, ACCENT_FILL, ACCENT_SOFT, BAD, BORDER, CARD, CARD_ALT, F, FAINT, FIELD, FIELD_H, MUTED, NG_FILL, OKALL_FILL, OK_FILL, REV_FILL, R_LG, R_MD, R_SM, SECONDARY_H, TEXT, TINT_BLUE, UI_FONT, caption, col, field_label, ghost, h2, icon, menu_style
 
 
 # ===========================================================================
@@ -59,7 +59,7 @@ class Tile(ctk.CTkFrame):
     smaller neutral variant for secondary information."""
 
     def __init__(self, master, title, accent=ACCENT_FILL, tint=TINT_BLUE,
-                 compact=False, icon="•", ink=ACCENT, **kw):
+                 compact=False, glyph=None, ink=ACCENT, **kw):
         kw.setdefault("corner_radius", R_MD if compact else R_LG)
         kw.setdefault("fg_color", CARD_ALT if compact else tint)
         kw.setdefault("border_width", 0)
@@ -75,9 +75,11 @@ class Tile(ctk.CTkFrame):
                                   width=36, height=36)
             bubble.pack(side="left", padx=(0, 10))
             bubble.pack_propagate(False)
-            ctk.CTkLabel(bubble, text=icon, text_color="#FFFFFF",
-                         font=F(16, "bold")).place(relx=0.5, rely=0.5,
-                                                   anchor="center")
+            # a drawn icon, not a text symbol: symbols missing from the UI
+            # font come from other fonts and sit unevenly in the bubble
+            if glyph:
+                ctk.CTkLabel(bubble, text="", image=icon(glyph, 20)).place(
+                    relx=0.5, rely=0.5, anchor="center")
         ctk.CTkLabel(top, text=title, font=F(12 if compact else 14, "semibold"),
                      text_color=MUTED).pack(side="left")
         self.var = tk.StringVar(value="–")

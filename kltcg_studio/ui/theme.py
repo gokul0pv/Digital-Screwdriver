@@ -3,6 +3,7 @@
 import customtkinter as ctk
 import tkinter as tk
 import os
+import math
 
 
 # ---------------------------------------------------------------------------
@@ -234,6 +235,50 @@ def _draw_glyph(d, name, box, fg, sw):
         d.line([cx, cy + h * 0.3, x1 - w * 0.22, y0 + h * 0.3], fill=fg, width=sw)
         r = sw * 1.1
         d.ellipse([cx - r, cy + h * 0.3 - r, cx + r, cy + h * 0.3 + r], fill=fg)
+    elif name == "target":                        # set point: rings + dot
+        d.ellipse([x0, y0, x1, y1], outline=fg, width=sw)
+        r = w * 0.24
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=fg, width=sw)
+        r = sw * 0.9
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=fg)
+    elif name == "rotate":                        # turning: arc + arrowhead
+        r = w * 0.42
+        d.arc([cx - r, cy - r, cx + r, cy + r], 30, 300, fill=fg, width=sw)
+        a = math.radians(300)
+        ex, ey = cx + r * math.cos(a), cy + r * math.sin(a)
+        tx, ty = -math.sin(a), math.cos(a)        # clockwise tangent
+        nx, ny = math.cos(a), math.sin(a)         # radial
+        k = w * 0.2
+        d.polygon([(ex + tx * k, ey + ty * k), (ex + nx * k, ey + ny * k),
+                   (ex - nx * k, ey - ny * k)], fill=fg)
+    elif name == "swap":                          # unit: two opposite arrows
+        k = w * 0.2
+        for y, (xa, xb) in ((y0 + h * 0.3, (x0, x1)), (y0 + h * 0.7, (x1, x0))):
+            dx = 1 if xb > xa else -1
+            d.line([xa, y, xb - dx * k * 0.6, y], fill=fg, width=sw)
+            d.polygon([(xb, y), (xb - dx * k, y - k), (xb - dx * k, y + k)], fill=fg)
+    elif name == "screw":                         # head, threaded shank, tip
+        d.rounded_rectangle([x0 + w * 0.12, y0, x1 - w * 0.12, y0 + h * 0.24],
+                            radius=h * 0.08, fill=fg)
+        sx = w * 0.14
+        d.rectangle([cx - sx, y0 + h * 0.2, cx + sx, y0 + h * 0.78], fill=fg)
+        d.polygon([(cx - sx, y0 + h * 0.78), (cx + sx, y0 + h * 0.78), (cx, y1)], fill=fg)
+        for f in (0.36, 0.52, 0.68):              # thread ridges
+            y = y0 + h * f
+            d.line([cx - w * 0.28, y + h * 0.05, cx + w * 0.28, y - h * 0.05],
+                   fill=fg, width=max(1, sw * 2 // 3))
+    elif name == "clock":                         # time: face + hands
+        d.ellipse([x0, y0, x1, y1], outline=fg, width=sw)
+        d.line([cx, cy, cx, y0 + h * 0.22], fill=fg, width=sw)
+        d.line([cx, cy, cx + w * 0.22, cy + h * 0.1], fill=fg, width=sw)
+        r = sw * 0.7
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=fg)
+    elif name == "wave":                          # thread / turns: three waves
+        for f in (0.2, 0.5, 0.8):
+            pts = [(x0 + w * i / 16,
+                    y0 + h * f + h * 0.09 * math.sin(i / 16 * 3 * math.pi))
+                   for i in range(17)]
+            d.line(pts, fill=fg, width=sw, joint="curve")
     elif name == "menu":                          # hamburger
         for f in (0.2, 0.5, 0.8):
             y = y0 + h * f
