@@ -13,6 +13,28 @@ from .theme import ACCENT, ACCENT_SOFT, BG, BORDER, BUBBLE_BLUE, BUBBLE_ORANGE, 
 from .widgets import AutoScale, NavButton
 
 
+RAIL_OPEN, RAIL_CLOSED = 230, 0      # sidebar width; closed = hidden
+
+
+class _Jobs(dict):
+    """Named after() ids. Rescheduling a name cancels the job it replaces, so on_close
+    can cancel everything still pending (an overwritten id used to fire after destroy:
+    'invalid command name ..._focus_scan')."""
+
+    def __init__(self, root):
+        super().__init__()
+        self._root = root
+
+    def __setitem__(self, name, job):
+        old = self.get(name)
+        if old and old != job:
+            try:
+                self._root.after_cancel(old)
+            except Exception:
+                pass
+        super().__setitem__(name, job)
+
+
 class ShellMixin:
     """Window shell: theme, scaling, sidebar, page switching, shutdown."""
 
@@ -30,7 +52,7 @@ class ShellMixin:
         root.resizable(True, True)
         root.configure(fg_color=BG)
         self.layout = ""             # wide | medium | narrow
-        self._jobs = {}              # pending after() ids, cancelled on close
+        self._jobs = _Jobs(root)     # pending after() ids, cancelled on close
         self._last_key = 0.0         # time of the last scanner keystroke
 
         self.q = queue.Queue()
@@ -169,15 +191,17 @@ class ShellMixin:
 
         content = ctk.CTkFrame(body, fg_color=BG, corner_radius=0)
         content.pack(side="left", fill="both", expand=True)
+        self._content = content
 
         self.page_host = ctk.CTkFrame(content, fg_color="transparent")
         self.page_host.pack(fill="both", expand=True, padx=(6, 24), pady=(4, 20))
 
         self.pages, self.nav_buttons = {}, {}
         self.rail_sections = []
-        self.sidebar_open = bool(self.cfg.get("sidebar_open", True))
-        self._rail_width = 230 if self.sidebar_open else 84
-        self.rail.configure(width=self._rail_width)
+        # The sidebar starts hidden; the menu button opens it.
+        self.sidebar_open = False
+        self._rail_width = RAIL_CLOSED
+        self.rail.configure(width=RAIL_OPEN)
         # who may open each page: None = everyone, else the role needed
         nav = [
             ("Dashboard", "dashboard", BUBBLE_BLUE, None, self._build_dashboard),
@@ -227,19 +251,18 @@ class ShellMixin:
 
     # ---- collapsible sidebar -------------------------------------------
     def _toggle_sidebar(self):
-        """Menu button: open or close the sidebar whenever you like."""
+        """Menu button: show or hide the sidebar. It always starts hidden."""
         self.sidebar_open = not self.sidebar_open
-        if self.layout in ("wide", ""):       # remember the choice
-            self.cfg["sidebar_open"] = self.sidebar_open
-            config.save_config(self.cfg)
         self._apply_sidebar(animate=True)
 
     def _apply_sidebar(self, animate=True):
-        target = 230 if self.sidebar_open else 84
+        target = RAIL_OPEN if self.sidebar_open else RAIL_CLOSED
         self.menu_btn.configure(image=icon("close" if self.sidebar_open else "menu",
                                            20, fg=TEXT))
         if not self.sidebar_open:
             self._sidebar_labels(False)     # hide text before it gets squeezed
+        elif not self.rail.winfo_manager():
+            self.rail.pack(side="left", fill="y", before=self._content)
         if self._jobs.get("rail"):
             self.root.after_cancel(self._jobs["rail"])
             self._jobs["rail"] = None
@@ -263,7 +286,10 @@ class ShellMixin:
     def _set_rail_width(self, w):
         # CustomTkinter applies the window scaling itself: pass design pixels
         self._rail_width = w
-        self.rail.configure(width=int(w))
+        if w <= RAIL_CLOSED:
+            self.rail.pack_forget()          # hidden, not a sliver
+        else:
+            self.rail.configure(width=max(int(w), 1))
 
     def _sidebar_labels(self, show):
         for item in self.nav_buttons.values():
@@ -274,11 +300,10 @@ class ShellMixin:
         self._refresh_lock_ui()
 
     def _layout_sidebar(self, mode):
-        """Wide screens use the saved choice; smaller screens start with the
-        sidebar closed so the dashboard gets the room (the menu button still
-        opens it)."""
-        self.sidebar_open = (bool(self.cfg.get("sidebar_open", True))
-                             if mode == "wide" else False)
+        """Keep the operator's choice on wide screens; a smaller layout closes the
+        sidebar so the dashboard gets the room (the menu button still opens it)."""
+        if mode != "wide":
+            self.sidebar_open = False
         self._apply_sidebar(animate=False)
 
     def show_page(self, name):
@@ -320,7 +345,8 @@ class ShellMixin:
         except Exception:
             pass
         # FIX: cancel our timers so Tk does not print "invalid command" on exit
-        for job in list(self._jobs.values()) + [getattr(self.autoscale, "_job", None)]:
+        for job in list(self._jobs.values()) + [getattr(self.autoscale, "_job", None),
+                                                getattr(self.autoscale, "_zoom_job", None)]:
             if job:
                 try:
                     self.root.after_cancel(job)

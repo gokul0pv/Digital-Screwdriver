@@ -2,7 +2,7 @@
 
 import time
 import os
-from .theme import ACCENT, BAD, GOOD, GOOD_SOFT, NG_FILL, OK_FILL, SCAN_GAP_S, SCAN_HAND_S, SCAN_IDLE_MS, TEXT
+from .theme import ACCENT, BAD, CARD_ALT, GOOD, GOOD_SOFT, NG_FILL, OK_FILL, SCAN_GAP_S, SCAN_HAND_S, SCAN_IDLE_MS, TEXT
 
 
 class ScanMixin:
@@ -158,6 +158,15 @@ class ScanMixin:
         self.bc_lbl.configure(text=code, text_color=TEXT)
         self.part_file.configure(text=os.path.basename(self.xml_file_path)
                                  if self.xml_file_path else "XML logging is off")
+
+    def _show_part_done(self, code):
+        """Count finished: the scan card asks for the next part."""
+        self.session_chip.configure(fg_color=CARD_ALT)
+        self.session_lbl.configure(text="PART COMPLETE", text_color=GOOD)
+        self.bc_lbl.configure(text="Scan next part", text_color=TEXT)
+        self.part_file.configure(text=f"{code} done")
+        self.scan_state.configure(text=f"{code} complete. Scan the next part.",
+                                  text_color=GOOD)
 
     def _flash_scan(self, colour):
         """Briefly colour the scan field's border: green accepted, red rejected."""

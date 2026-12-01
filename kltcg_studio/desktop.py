@@ -226,8 +226,8 @@ class Desktop(CommandsMixin, ReceiverMixin, RecordingMixin, TorqueMixin):
                   else "Looking for the RS-232 controller…")
 
         def open_link():
-            engine, endpoint, initial, error = self.open_controller(settings, cancel)
-            self.inbox.put(("opened", generation, engine, endpoint, initial, error))
+            engine, endpoint, initial, error, retry = self.open_controller(settings, cancel)
+            self.inbox.put(("opened", generation, engine, endpoint, initial, error, retry))
 
         threading.Thread(target=open_link, daemon=True).start()
 
@@ -248,8 +248,12 @@ class Desktop(CommandsMixin, ReceiverMixin, RecordingMixin, TorqueMixin):
                            for port in ports]
                 if not targets:
                     raise OSError("No RS-232 ports were found.")
-        except (ValueError, OSError) as exc:
-            return None, "", (), str(exc)
+        except ValueError as exc:
+            # The saved default is incomplete (no LAN address, bad baud rate): retrying
+            # cannot help, so stay quiet until someone changes the default.
+            return None, "", (), f"Set up the connection · {exc}", False
+        except OSError as exc:
+            return None, "", (), str(exc), True
 
         error = ""
         for label, open_transport in targets:
@@ -259,11 +263,13 @@ class Desktop(CommandsMixin, ReceiverMixin, RecordingMixin, TorqueMixin):
             try:
                 open_transport(engine)
                 initial = self.wait_for_controller(engine, cancel)
-                return engine, label, initial, ""
+                return engine, label, initial, "", True
             except (OSError, ValueError, RuntimeError) as exc:
-                error = f"{label} · {exc}"
+                # "[WinError 10061] No connection could be made…" -> the readable part only.
+                reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
+                error = f"{label} · {reason}"
                 engine.disconnect()
-        return None, "", (), error
+        return None, "", (), error, True
 
     @staticmethod
     def wait_for_controller(engine, cancel):
@@ -290,7 +296,7 @@ class Desktop(CommandsMixin, ReceiverMixin, RecordingMixin, TorqueMixin):
                                   source="handshake")
         raise ConnectionError("No KL-TCG reply.")
 
-    def on_opened(self, generation, engine, endpoint, initial, error):
+    def on_opened(self, generation, engine, endpoint, initial, error, retry=True):
         self.opening = False
         if generation != self.link_id:
             if engine:
@@ -319,7 +325,7 @@ class Desktop(CommandsMixin, ReceiverMixin, RecordingMixin, TorqueMixin):
         if engine:
             engine.disconnect()
         self.link("error", error or "Controller disconnected.")
-        if self.link_prefs["auto_connect"]:
+        if self.link_prefs["auto_connect"] and retry:
             self.after(3000, self.connect)
 
     def on_engine_event(self, item):
@@ -379,6 +385,11 @@ class Desktop(CommandsMixin, ReceiverMixin, RecordingMixin, TorqueMixin):
     def _show_part(self, code, title):
         self.update("barcode", code)
         self.update("part_file", os.path.basename(self.xml_file_path))
+
+    def _show_part_done(self, code):
+        self.update("barcode", "")
+        self.update("part_file", "")
+        self.update("scan_note", f"{code} complete · scan the next part")
 
     def refresh_barcode_rule(self):
         try:

@@ -13,41 +13,41 @@ from ..logic.feedback import BAD, GOOD, MUTED
 # follows the Light / Dark switch. CustomTkinter widgets take the pairs
 # directly; canvas / table / text-tag colours go through col().
 # ---------------------------------------------------------------------------
-BG = ("#F2F4F8", "#0B0C10")           # app canvas
+BG = ("#E6EAF2", "#0B0C10")           # app canvas
 SIDEBAR = BG                          # navigation sidebar blends into canvas
-SIDEBAR_SEL = ("#E3ECFF", "#1A2440")  # selected nav item
+SIDEBAR_SEL = ("#D3E1FF", "#233766")  # selected nav item
 PANEL = BG                            # header blends into canvas
 CARD = ("#FFFFFF", "#16181E")
-CARD_ALT = ("#F3F5FA", "#20232B")     # inset areas
-FIELD = ("#EEF1F7", "#242730")        # input fields
-BORDER = ("#E4E7EF", "#2A2D36")       # hairline separators
+CARD_ALT = ("#ECEFF6", "#252933")     # inset areas
+FIELD = ("#E4E9F2", "#2A2E38")        # input fields
+BORDER = ("#C3CBDA", "#3A3F4C")       # hairline separators
 TEXT = ("#111318", "#F2F3F7")
-FAINT = ("#636A79", "#8F95A5")     # still >= 4.5:1 on every surface
+FAINT = ("#555C6B", "#AEB4C2")     # still >= 4.5:1 on every surface
 
-ACCENT = ("#1F5FD9", "#7FA6FF")       # blue for text, icons and marks
+ACCENT = ("#1A52BD", "#7FA6FF")       # blue for text, icons and marks
 ACCENT_FILL = ("#2563EB", "#3366E0")  # blue button fill (white text)
 ACCENT_H = ("#1D4FC4", "#2A57C8")
-ACCENT_SOFT = ("#E6EEFF", "#1B2846")
+ACCENT_SOFT = ("#D3E1FF", "#233766")
 GOOD_H = ("#0B6E37", "#3CC46E")
 GOOD_MARK = "#22C55E"                 # marks / dots
-GOOD_SOFT = ("#E3F7EA", "#0F2A1C")
+GOOD_SOFT = ("#C8EDD6", "#164A2C")
 BAD_FILL = ("#D42A37", "#C8232F")     # red button fill (white text)
 BAD_H = ("#B01D29", "#A91D28")
 BAD_MARK = "#F43F5E"
-BAD_SOFT = ("#FDE7EA", "#34151B")
+BAD_SOFT = ("#F8CCD4", "#5A1D27")
 WARN = ("#B23C08", "#FDA65F")
 WARN_FILL = ("#C2410C", "#C2410C")    # orange button fill (white text)
 WARN_H = ("#A3360A", "#A3360A")
 WARN_MARK = "#F59E0B"
-WARN_SOFT = ("#FFF1E3", "#33230F")
+WARN_SOFT = ("#FFDCBA", "#523712")
 PURPLE = ("#6D28D9", "#B49CFC")
-PURPLE_SOFT = ("#F0EAFF", "#241A40")
+PURPLE_SOFT = ("#DDD8FF", "#392A66")
 TEAL = ("#0A7268", "#2DD4BF")
-TEAL_SOFT = ("#E0F6F3", "#0E2B28")
-PINK = ("#B81D63", "#F472B6")
-PINK_SOFT = ("#FDE8F2", "#35172A")
-ORANGE = ("#B53F0A", "#FDA65F")
-ORANGE_SOFT = ("#FFEDE2", "#33200F")
+TEAL_SOFT = ("#C4ECE5", "#114640")
+PINK = ("#A3185A", "#F472B6")
+PINK_SOFT = ("#F7D0E5", "#552243")
+ORANGE = ("#A03708", "#FDA65F")
+ORANGE_SOFT = ("#FFDCBA", "#523312")
 SECONDARY = ("#E8EBF2", "#272A33")    # secondary button fill
 SECONDARY_H = ("#DCE0E9", "#323642")
 SELECTED = ("#FFFFFF", "#33384A")     # selected segment

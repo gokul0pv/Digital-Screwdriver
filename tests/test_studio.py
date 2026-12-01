@@ -390,6 +390,21 @@ class AutoConnect(AppCase):
         self.assertFalse(detect.probe(self.DEAD, 115200))
         self.assertEqual(detect.find_controller([self.DEAD, url], 115200), url)
 
+    def test_automatic_connect_never_changes_the_default(self):
+        self.sim, port = K.start_sim(60)
+        before = config.load_config().get("conn_mode", "Serial (RS-232)")
+        self.app.mode_var.set("Ethernet (TCP)")          # e.g. python main.py --tcp
+        self.app._sync_mode()
+        self.app.host_var.set("127.0.0.1")
+        self.app.tcpport_var.set(str(port))
+        self.app._auto_connect()
+        self.assertTrue(self.pump_until(lambda: self.app.engine.running, 8))
+        self.assertEqual(config.load_config().get("conn_mode", "Serial (RS-232)"), before)
+        self.app._disconnect()
+        self.app._connect()                              # the Connect button saves it
+        self.assertEqual(config.load_config()["conn_mode"], "Ethernet (TCP)")
+        self.assertNoErrors()
+
     def test_finds_port_connects_and_closes_the_start_screen(self):
         self.sim, port = K.start_sim(60)
         url = f"socket://127.0.0.1:{port}"
@@ -594,7 +609,8 @@ class Redesign(AppCase):
         self.assertEqual(self.app.barcode, "FIC12345678")
         self.assertEqual(self.app.session_lbl.cget("text"), "ACTIVE PART")
         self.assertEqual(self.app.bc_lbl.cget("text"), "FIC12345678")
-        self.assertTrue(os.path.exists(self.app.xml_file_path))
+        # named by serial only; written when the first result arrives
+        self.assertEqual(os.path.basename(self.app.xml_file_path), "FIC12345678.xml")
         self.assertEqual(self.app.scan_entry.get(), "")    # cleared for the next
         self.app.scan_entry.insert(0, "WRONG")
         self.app._on_scan()
@@ -709,26 +725,24 @@ class Round6(AppCase):
     def test_menu_button_opens_and_closes_sidebar(self):
         self.wide()
         dash = self.app.nav_buttons["Dashboard"]["button"]
-        self.assertTrue(self.app.sidebar_open)
-        self.assertEqual(dash.cget("text").strip(), "Dashboard")
-        self.app.menu_btn.invoke()                       # close
-        K.pump(self.root, 0.5)
+        # hidden at start, even on a wide screen, until the menu button is pressed
         self.assertFalse(self.app.sidebar_open)
-        self.assertEqual(int(self.app._rail_width), 84)
-        self.assertEqual(dash.cget("text"), "")
-        self.assertEqual(self.app.lock_btn.cget("text"), "")
-        # the icon keeps its full size (it used to be squeezed to a sliver)
-        img = [c for c in dash.winfo_children() if c.winfo_class() == "Label"][0]
-        self.assertGreaterEqual(img.winfo_width(), 30)
-        self.assertFalse(config.load_config()["sidebar_open"])   # remembered
-        self.app.menu_btn.invoke()                       # open again
+        self.assertEqual(self.app.rail.winfo_manager(), "")
+        self.app.menu_btn.invoke()                       # open
         K.pump(self.root, 0.5)
         self.assertTrue(self.app.sidebar_open)
+        self.assertEqual(self.app.rail.winfo_manager(), "pack")
         self.assertEqual(int(self.app._rail_width), 230)
         self.assertEqual(dash.cget("text").strip(), "Dashboard")
         self.assertIn("Engineer", self.app.lock_btn.cget("text"))
-        self.assertTrue(config.load_config()["sidebar_open"])
-        # navigation still works while closed
+        # the icon keeps its full size
+        img = [c for c in dash.winfo_children() if c.winfo_class() == "Label"][0]
+        self.assertGreaterEqual(img.winfo_width(), 30)
+        self.app.menu_btn.invoke()                       # hide again
+        K.pump(self.root, 0.5)
+        self.assertFalse(self.app.sidebar_open)
+        self.assertEqual(self.app.rail.winfo_manager(), "")
+        # navigation still works after opening it again
         self.app.menu_btn.invoke()
         K.pump(self.root, 0.5)
         self.app.nav_buttons["Data Log"]["button"].invoke()

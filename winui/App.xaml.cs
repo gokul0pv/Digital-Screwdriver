@@ -18,7 +18,7 @@ public partial class App : Application
         window.Activate();
     }
 
-    private static void LogFailure(Exception failure)
+    internal static void LogFailure(Exception failure)
     {
         try
         {

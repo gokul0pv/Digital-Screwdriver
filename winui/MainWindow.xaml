@@ -142,7 +142,8 @@
             </Button>
         </Grid>
         <InfoBar x:Name="Notice" Grid.Row="1" Margin="18,8,18,0" IsClosable="True" />
-        <NavigationView x:Name="Navigation" Grid.Row="2" PaneDisplayMode="Auto" IsBackButtonVisible="Collapsed"
+        <!-- LeftMinimal: the menu is hidden until the menu button opens it, then closes on a choice. -->
+        <NavigationView x:Name="Navigation" Grid.Row="2" PaneDisplayMode="LeftMinimal" IsBackButtonVisible="Collapsed"
                         IsSettingsVisible="False" IsPaneToggleButtonVisible="False" OpenPaneLength="185" CompactPaneLength="52"
                         ExpandedModeThresholdWidth="1090" CompactModeThresholdWidth="650"
                         SelectionChanged="OnNavigationChanged">

@@ -70,7 +70,7 @@ def main():
             app.tcpport_var.set(p)
         app._sync_mode()
     if args.connect:
-        root.after(400, app._connect)
+        root.after(400, lambda: app._connect(remember=False))   # one launch only
     else:   # find the controller's port and connect, behind the start-up screen
         root.after(300, app.start_auto_connect)
     root.protocol("WM_DELETE_WINDOW", app.on_close)

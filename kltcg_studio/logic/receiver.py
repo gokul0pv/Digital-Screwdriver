@@ -157,6 +157,10 @@ class ReceiverMixin:
         v["Tool SN"].set(clean_sn(g(p, D100["toolsn"])) or "--")
         v["Device SN"].set(clean_sn(g(p, D100["devsn"])) or "--")
         v["Device ID"].set(g(p, D100["devid"]) or "--")
+        # A station plugged into a controller that is busy repeating results may never
+        # see a REQ100 heartbeat; every result frame carries the same identity.
+        self.t_devid.set(g(p, D100["devid"]))
+        self.t_jobseq.set(f"{g(p, D100['job'])} / {g(p, D100['seq'])}")
         v["Job"].set(g(p, D100["job"]) or "--")
         v["Sequence"].set(g(p, D100["seq"]) or "--")
         v["Program Unit"].set(prog or "--")
@@ -213,10 +217,12 @@ class ReceiverMixin:
             self._close_csv()
             self._scan_error(f"CSV logging failed: {error}")
         try:
-            self._append_xml(row)
+            self._append_xml(self._vendor_entry(p))
         except OSError as error:
             self._close_xml()
             self._scan_error(f"XML logging failed: {error}")
+        if "OKALL" in up and self.barcode:
+            self._part_complete()
 
     def _publish_result(self, row, p, up):
         tag = ("okall" if "OKALL" in up else "ok" if up == "OK"

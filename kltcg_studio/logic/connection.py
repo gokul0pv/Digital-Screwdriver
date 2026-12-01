@@ -70,6 +70,11 @@ class ConnectionMixin:
         self.port_var.set(found)
         if not self._connect(quiet=True):
             self._not_found(f"Found the controller on {found} but could not open it.")
+        elif self.cfg.get("conn_mode", SERIAL) == SERIAL and self.cfg.get("conn_port") != found:
+            # remember the port that answered so the next search tries it first;
+            # the default connection type is left as the user set it
+            self.cfg["conn_port"] = found
+            config.save_config(self.cfg)
 
     def _find_controller(self):
         """Find controller button: search every serial port now."""
@@ -108,8 +113,15 @@ class ConnectionMixin:
     # ==================================================================
     #  Connect / disconnect
     # ==================================================================
-    def _connect(self, quiet=False):
-        """Open the link in the Connection tab. Returns True when connected."""
+    def _connect(self, quiet=False, remember=None):
+        """Open the link in the Connection tab. Returns True when connected.
+
+        Only the Connect button (remember=None and not quiet) saves the link as the
+        default. Automatic connects and command-line overrides used to save it too,
+        so a one-off --tcp test or a port search silently replaced the station's
+        default and the next start tried a link nobody had chosen."""
+        if remember is None:
+            remember = not quiet
         if self.engine.running:
             return True
         try:
@@ -133,7 +145,8 @@ class ConnectionMixin:
         self.btn_conn.configure(state="disabled", fg_color=SECONDARY,
                                 text_color_disabled=FAINT)
         self.btn_disc.configure(state="normal")
-        self._save_conn_prefs()
+        if remember:
+            self._save_conn_prefs()
         if self.csv_autosave.get():
             self._open_csv()
         self._cons(f"Connected ({label}). Ack mode: {self.engine.ack_mode}.", "info")

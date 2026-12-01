@@ -2,26 +2,26 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Light">
-            <SolidColorBrush x:Key="StudioCanvas" Color="#EEF3FA" />
+            <SolidColorBrush x:Key="StudioCanvas" Color="#E4EBF5" />
             <SolidColorBrush x:Key="StudioSurface" Color="#FFFFFF" />
             <SolidColorBrush x:Key="StudioInner" Color="#F4F7FC" />
-            <SolidColorBrush x:Key="StudioLine" Color="#DCE6F3" />
+            <SolidColorBrush x:Key="StudioLine" Color="#AEBFD6" />
             <SolidColorBrush x:Key="StudioInk" Color="#17273D" />
-            <SolidColorBrush x:Key="StudioSubtle" Color="#4D617A" />
-            <SolidColorBrush x:Key="StudioBlue" Color="#1F5FD9" />
-            <SolidColorBrush x:Key="StudioBlueTint" Color="#E6EFFF" />
-            <SolidColorBrush x:Key="StudioPink" Color="#B81D63" />
-            <SolidColorBrush x:Key="StudioPinkTint" Color="#FBEAF5" />
+            <SolidColorBrush x:Key="StudioSubtle" Color="#3D4F68" />
+            <SolidColorBrush x:Key="StudioBlue" Color="#1A52BD" />
+            <SolidColorBrush x:Key="StudioBlueTint" Color="#D2E1FF" />
+            <SolidColorBrush x:Key="StudioPink" Color="#A3185A" />
+            <SolidColorBrush x:Key="StudioPinkTint" Color="#F7D0E5" />
             <SolidColorBrush x:Key="StudioViolet" Color="#6D28D9" />
-            <SolidColorBrush x:Key="StudioVioletTint" Color="#EEECFF" />
+            <SolidColorBrush x:Key="StudioVioletTint" Color="#DDD8FF" />
             <SolidColorBrush x:Key="StudioTeal" Color="#0A7268" />
-            <SolidColorBrush x:Key="StudioTealTint" Color="#E0F5F2" />
+            <SolidColorBrush x:Key="StudioTealTint" Color="#C4ECE5" />
             <SolidColorBrush x:Key="StudioAmber" Color="#A73909" />
-            <SolidColorBrush x:Key="StudioAmberTint" Color="#FFF0E1" />
+            <SolidColorBrush x:Key="StudioAmberTint" Color="#FFDCBA" />
             <SolidColorBrush x:Key="StudioGreen" Color="#0A7139" />
-            <SolidColorBrush x:Key="StudioGreenTint" Color="#E4F6EC" />
-            <SolidColorBrush x:Key="StudioRed" Color="#C21F2E" />
-            <SolidColorBrush x:Key="StudioRedTint" Color="#FCEAED" />
+            <SolidColorBrush x:Key="StudioGreenTint" Color="#C8EDD6" />
+            <SolidColorBrush x:Key="StudioRed" Color="#A91B28" />
+            <SolidColorBrush x:Key="StudioRedTint" Color="#F8CCD4" />
             <SolidColorBrush x:Key="StudioBlueIcon" Color="#2563EB" />
             <SolidColorBrush x:Key="StudioPinkIcon" Color="#BE185D" />
             <SolidColorBrush x:Key="StudioVioletIcon" Color="#7C3AED" />
@@ -33,23 +33,23 @@
             <SolidColorBrush x:Key="StudioCanvas" Color="#0B1424" />
             <SolidColorBrush x:Key="StudioSurface" Color="#121F32" />
             <SolidColorBrush x:Key="StudioInner" Color="#192841" />
-            <SolidColorBrush x:Key="StudioLine" Color="#263855" />
+            <SolidColorBrush x:Key="StudioLine" Color="#3D5579" />
             <SolidColorBrush x:Key="StudioInk" Color="#F1F6FF" />
-            <SolidColorBrush x:Key="StudioSubtle" Color="#ACC0DA" />
-            <SolidColorBrush x:Key="StudioBlue" Color="#7FA6FF" />
-            <SolidColorBrush x:Key="StudioBlueTint" Color="#1A3053" />
+            <SolidColorBrush x:Key="StudioSubtle" Color="#B8CAE2" />
+            <SolidColorBrush x:Key="StudioBlue" Color="#9DBBFF" />
+            <SolidColorBrush x:Key="StudioBlueTint" Color="#234480" />
             <SolidColorBrush x:Key="StudioPink" Color="#F472B6" />
-            <SolidColorBrush x:Key="StudioPinkTint" Color="#2D2140" />
+            <SolidColorBrush x:Key="StudioPinkTint" Color="#561F4C" />
             <SolidColorBrush x:Key="StudioViolet" Color="#B49CFC" />
-            <SolidColorBrush x:Key="StudioVioletTint" Color="#24254C" />
+            <SolidColorBrush x:Key="StudioVioletTint" Color="#3A3478" />
             <SolidColorBrush x:Key="StudioTeal" Color="#2DD4BF" />
-            <SolidColorBrush x:Key="StudioTealTint" Color="#12343B" />
+            <SolidColorBrush x:Key="StudioTealTint" Color="#10514F" />
             <SolidColorBrush x:Key="StudioAmber" Color="#FDA65F" />
-            <SolidColorBrush x:Key="StudioAmberTint" Color="#352B32" />
+            <SolidColorBrush x:Key="StudioAmberTint" Color="#5A3618" />
             <SolidColorBrush x:Key="StudioGreen" Color="#4ADE80" />
-            <SolidColorBrush x:Key="StudioGreenTint" Color="#15352E" />
+            <SolidColorBrush x:Key="StudioGreenTint" Color="#145236" />
             <SolidColorBrush x:Key="StudioRed" Color="#FF7A80" />
-            <SolidColorBrush x:Key="StudioRedTint" Color="#3A2337" />
+            <SolidColorBrush x:Key="StudioRedTint" Color="#62202F" />
             <SolidColorBrush x:Key="StudioBlueIcon" Color="#3366E0" />
             <SolidColorBrush x:Key="StudioPinkIcon" Color="#BE185D" />
             <SolidColorBrush x:Key="StudioVioletIcon" Color="#7C3AED" />

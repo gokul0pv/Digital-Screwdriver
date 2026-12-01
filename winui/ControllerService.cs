@@ -15,8 +15,12 @@ internal sealed class ControllerService : IAsyncDisposable
 
     public ControllerService()
     {
-        string backend = Path.Combine(AppContext.BaseDirectory, "backend");
-        string bundledPython = Path.Combine(backend, "python", "python.exe");
+        string bundled = Path.Combine(AppContext.BaseDirectory, "backend");
+        string bundledPython = Path.Combine(bundled, "python", "python.exe");
+        // run.bat points this at the source checkout so edits to kltcg_studio take effect
+        // without repackaging; the portable release uses its bundled copy.
+        string backend = Environment.GetEnvironmentVariable("KLTCG_BACKEND") is { Length: > 0 } source &&
+                         Directory.Exists(Path.Combine(source, "kltcg_studio")) ? source : bundled;
         var start = new ProcessStartInfo
         {
             FileName = Environment.GetEnvironmentVariable("KLTCG_PYTHON") ??

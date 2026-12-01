@@ -1,5 +1,7 @@
 """Torque unit, the dashboard set point and the operator's torque setup."""
 
+import time
+
 from ..protocol.constants import TS_TEMPLATE, TS_TORQUE_FIELDS
 from ..protocol.engine import ProtocolEngine
 from ..protocol.frames import fmt_field, fnum, g
@@ -60,9 +62,17 @@ class TorqueMixin:
     # ---- set point: the step the running program uses -------------------
     def _note_program(self, prog):
         n = int(fnum(prog, 0))
-        if n > 0 and n != self.active_prog:
+        if n <= 0:
+            return
+        if n != self.active_prog:
             self.active_prog = n
             self.active_step = self.setpoint = None
+            self._refresh_setpoint()
+        elif self.setpoint is None and time.monotonic() - getattr(self, "_sp_asked", 0) > 5:
+            # The set-point read used to be asked once, when the program number changed.
+            # On a fresh plug-in the controller can miss that request (it is busy
+            # repeating an unacknowledged result), and Set torque then stayed blank for
+            # good. Every heartbeat or result now asks again until it is answered.
             self._refresh_setpoint()
 
     def _send_later(self, ms, key, cmd, extra, tc=True, source="query"):
@@ -83,6 +93,7 @@ class TorqueMixin:
         """Read the running program to find its step, then read that step."""
         if not self.engine.running or not self.active_prog:
             return
+        self._sp_asked = time.monotonic()
         delay = 0
         if self.ctrl_unit is None:
             self._send_simple("CMD108", ["1", "1"], tc=False)

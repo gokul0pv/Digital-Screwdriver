@@ -45,6 +45,7 @@ public sealed partial class MainWindow : Window
     private bool updatingAutoSave;
     private long previousScanKey;
     private TextBlock? consoleOutput, consoleHeaders;
+    private ScrollViewer? consoleScroll;
     private JsonElement latestHeaders;
     private bool consoleDirty;
 
@@ -64,10 +65,18 @@ public sealed partial class MainWindow : Window
         VerdictIcon.Foreground = verdictIconInk;
         var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
         double scale = Math.Max(96u, GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this))) / 96.0;
-        int width = Math.Min(area.Width, (int)(1380 * scale));
-        int height = Math.Min(area.Height, (int)(920 * scale));
+        int designWidth = (int)(1380 * scale), designHeight = (int)(920 * scale);
+        // Leave a margin: a normal window exactly the size of the work area puts its frame on the
+        // screen edge, where small or overscanned panels (1360x768 HDMI) hide it.
+        int width = Math.Min(area.Width - (int)(24 * scale), designWidth);
+        int height = Math.Min(area.Height - (int)(24 * scale), designHeight);
         AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(
             area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
+        // On a screen smaller than the design size, open maximized like the classic window:
+        // the system then fits the frame to the work area.
+        if ((area.Width < designWidth || area.Height < designHeight) &&
+            AppWindow.Presenter is OverlappedPresenter presenter)
+            presenter.Maximize();
         AppWindow.Closing += OnClosing;
         Root.ActualThemeChanged += (_, _) => UpdateColours();
         UpdateColours();
@@ -125,6 +134,53 @@ public sealed partial class MainWindow : Window
             return;
         JsonElement latestCurve = default;
         for (int i = 0; i < 350 && service.Events.TryDequeue(out var message); i++)
+        {
+            try
+            {
+                HandleEvent(message, ref latestCurve);
+            }
+            catch (Exception error)
+            {
+                ReportUiError(error);
+            }
+        }
+        try
+        {
+            if (latestCurve.ValueKind == JsonValueKind.Array)
+            {
+                var samples = latestCurve.EnumerateArray()
+                    .Select(p => new Point(p[0].GetDouble(), p[1].GetDouble())).ToArray();
+                plot.SetPoints(samples);
+                ClearCurve.IsEnabled = samples.Length > 0;
+                CurveEmpty.Visibility = ClearCurve.IsEnabled ? Visibility.Collapsed : Visibility.Visible;
+                CurveSummary.Text = ClearCurve.IsEnabled ? $"Peak {samples.Max(p => p.Y):0.000}" : "";
+            }
+            if (consoleDirty && page == "console" && consoleOutput is not null)
+                RefreshConsole();
+        }
+        catch (Exception error)
+        {
+            ReportUiError(error);
+        }
+    }
+
+    // An exception escaping a DispatcherQueue timer tick ends the process (stowed exception
+    // 0xC000027B) without reaching Application.UnhandledException. Keep the station running,
+    // log the failure and tell the user once.
+    private bool uiErrorShown;
+
+    private void ReportUiError(Exception error)
+    {
+        App.LogFailure(error);
+        if (uiErrorShown)
+            return;
+        uiErrorShown = true;
+        ShowNotice("Display error", $"{error.GetType().Name}: {error.Message} (details in winui-errors.log)",
+                   InfoBarSeverity.Warning);
+    }
+
+    private void HandleEvent(JsonElement message, ref JsonElement latestCurve)
+    {
         {
             switch (message.GetProperty("event").GetString())
             {
@@ -188,17 +244,6 @@ public sealed partial class MainWindow : Window
                     break;
             }
         }
-        if (latestCurve.ValueKind == JsonValueKind.Array)
-        {
-            var samples = latestCurve.EnumerateArray()
-                .Select(p => new Point(p[0].GetDouble(), p[1].GetDouble())).ToArray();
-            plot.SetPoints(samples);
-            ClearCurve.IsEnabled = samples.Length > 0;
-            CurveEmpty.Visibility = ClearCurve.IsEnabled ? Visibility.Collapsed : Visibility.Visible;
-            CurveSummary.Text = ClearCurve.IsEnabled ? $"Peak {samples.Max(p => p.Y):0.000}" : "";
-        }
-        if (consoleDirty && page == "console" && consoleOutput is not null)
-            RefreshConsole();
     }
 
     private static string Text(JsonElement value) => value.ValueKind switch
@@ -256,6 +301,10 @@ public sealed partial class MainWindow : Window
             "searching" => "Waiting for the controller to respond.",
             _ => "Open Connection to check the controller link."
         });
+        // A green OK from before a link drop must not look live.
+        VerdictLabel.Text = result.Length > 0 && linkStatus != "online"
+            ? "Last tightening · controller offline" : "Latest tightening";
+        VerdictCard.Opacity = result.Length > 0 && linkStatus != "online" ? 0.55 : 1;
         SetVerdictStyle(result);
         ActivePart.Text = StateText("barcode", "No active part");
         PartFile.Text = StateText("part_file");
@@ -403,7 +452,8 @@ public sealed partial class MainWindow : Window
 
     private void OnShellSize(object sender, SizeChangedEventArgs e)
     {
-        BrandName.Visibility = e.NewSize.Width >= 460 ? Visibility.Visible : Visibility.Collapsed;
+        // The status chip, theme and sign-in buttons need ~560 px beside the logo and title.
+        BrandName.Visibility = e.NewSize.Width >= 760 ? Visibility.Visible : Visibility.Collapsed;
         LinkText.MaxWidth = e.NewSize.Width >= 650 ? 224 : 120;
     }
 

@@ -23,7 +23,8 @@ def main():
     project = repository / "winui" / "KltcgStudio.csproj"
     portable = repository / "dist/KL-TCG-Studio-Windows-x64/KltcgStudio.exe"
     development = project.parent / "bin/Release/net8.0-windows10.0.19041.0/win-x64/KltcgStudio.exe"
-    app = portable if portable.is_file() else development
+    builds = [path for path in (portable, development) if path.is_file()]
+    app = max(builds, key=lambda path: path.stat().st_mtime) if builds else development
     if not app.is_file():
         local_sdk = Path(os.environ.get("LOCALAPPDATA", repository)) / "KltcgDotnet" / "dotnet.exe"
         sdk = str(local_sdk) if local_sdk.is_file() else "dotnet"
@@ -33,6 +34,8 @@ def main():
             raise SystemExit("Install the .NET 8 x64 SDK to build and launch KL-TCG Studio.")
     environment = os.environ.copy()
     environment.setdefault("KLTCG_DATA_DIR", str(repository))
-    if app == development:
-        environment.setdefault("KLTCG_PYTHON", sys.executable)
+    # Run the controller service from this checkout with this Python, so a source edit is
+    # never shadowed by the older copy packed into dist/ or bin/.
+    environment.setdefault("KLTCG_BACKEND", str(repository))
+    environment.setdefault("KLTCG_PYTHON", sys.executable)
     subprocess.Popen([str(app), *sys.argv[1:]], cwd=repository, env=environment)

@@ -7,6 +7,38 @@ from .. import config
 from .feedback import BAD, GOOD
 
 
+class PartXml:
+    """<serial>.xml exactly like the vendor app writes it: no declaration, no indent,
+    CRLF line ends, no newline after </LogEntries>. The whole file is rewritten through
+    a temporary file on every result, so it is complete and well-formed at all times
+    (a crash or a reader opening it mid-shift never sees half a file)."""
+
+    HEAD, TAIL = "<LogEntries>\r\n", "</LogEntries>"
+
+    def __init__(self, path):
+        self.path = path
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+    def append(self, fields):
+        body = self.HEAD
+        try:
+            with open(self.path, encoding="utf-8", newline="") as fh:
+                text = fh.read()
+            end = text.rfind(self.TAIL)
+            if text.startswith("<LogEntries>") and end != -1:
+                body = text[:end]
+        except FileNotFoundError:
+            pass
+        text = f"{body}<LogEntry>\r\n{fields}</LogEntry>\r\n{self.TAIL}"
+        temp = f"{self.path}.tmp"
+        with open(temp, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+        os.replace(temp, self.path)
+
+
 class RecordingMixin:
     """Saving results: CSV auto-save, XML per barcode, exports."""
 
@@ -19,7 +51,9 @@ class RecordingMixin:
             self.xml_dir_var.set(d)
 
     def _open_xml(self, barcode):
-        """Close any current file and start a fresh one for this barcode."""
+        """Make this barcode the active part. Its file is <barcode>.xml, written in the
+        vendor app's layout when the first result arrives; scanning the same part again
+        later appends to the same file."""
         self._close_xml()
         self.xml_file_path = ""
         if not self.cfg.get("xml_enabled", True):
@@ -31,17 +65,8 @@ class RecordingMixin:
             self._scan_error(f"Cannot create folder: {exc}")
             return
         safe = "".join(ch for ch in barcode if ch.isalnum() or ch in "-_") or "SESSION"
-        name = f"{safe}_{datetime.now():%Y%m%d_%H%M%S_%f}"
-        self.xml_file_path = os.path.join(folder, f"{name}.xml")
-        try:
-            self.xml_fh = open(self.xml_file_path, "x", encoding="utf-8")
-        except OSError as exc:
-            self.xml_fh = None
-            self.xml_file_path = ""
-            self._scan_error(f"Cannot open file: {exc}")
-            return
-        self.xml_fh.write('<?xml version="1.0" encoding="UTF-8"?>\n<LogEntries>\n')
-        self.xml_fh.flush()
+        self.xml_file_path = os.path.join(folder, f"{safe}.xml")
+        self.xml_fh = PartXml(self.xml_file_path)
 
     def _scan_error(self, msg):
         if hasattr(self, "scan_state"):
@@ -49,12 +74,8 @@ class RecordingMixin:
 
     def _close_xml(self):
         fh = getattr(self, "xml_fh", None)
-        if fh and not fh.closed:
-            try:
-                fh.write("</LogEntries>\n")
-                fh.close()
-            except OSError:
-                pass
+        if fh:
+            fh.close()
         self.xml_fh = None
 
     @staticmethod
@@ -62,8 +83,45 @@ class RecordingMixin:
         return (str(v).replace("&", "&amp;").replace("<", "&lt;")
                 .replace(">", "&gt;").replace('"', "&quot;"))
 
-    def _append_xml(self, rec):
-        """rec is the same list used for the table row."""
+    def _part_complete(self):
+        """The controller's screw count finished (OKALL): this part's file is complete.
+        Like the vendor app, results after that belong to the next part, so they are
+        not added to this serial's file until it (or another part) is scanned."""
+        done = self.barcode
+        self._close_xml()
+        self.xml_file_path = ""
+        self.barcode = ""
+        self._show_part_done(done)
+
+    def _vendor_entry(self, p):
+        """One <LogEntry> in the vendor app's field order. Every value comes from the
+        DATA100 frame itself (raw, as the controller sent it), so nothing depends on
+        an earlier device read: a freshly plugged-in station writes complete files."""
+        from ..protocol.constants import D100
+        from ..protocol.frames import g
+
+        return [
+            ("User", self.cfg.get("xml_user") or "Administrator"),
+            ("Date_Time", f"{g(p, D100['Y'])}-{g(p, D100['M'])}-{g(p, D100['D'])} "
+                          f"{g(p, D100['h'])}:{g(p, D100['m'])}:{g(p, D100['s'])}"),
+            ("Barcode", self.barcode),
+            ("Status", g(p, D100["status"])),           # raw: "OK___", "1NG-F", "OKALL"
+            ("Tool_SN", g(p, D100["toolsn"])),
+            ("Device_SN", g(p, D100["devsn"])),
+            ("Device_Count", g(p, D100["count"])),
+            ("Job", g(p, D100["job"])),
+            ("Sequence", g(p, D100["seq"])),
+            ("Program_unit", g(p, D100["progunit"])),
+            ("Torque", g(p, D100["torque"])),
+            ("Torque_unit", g(p, D100["tqunit"])),
+            ("Fastening_time", g(p, D100["ftime"])),
+            ("Fastening_thread", g(p, D100["fthread"])),
+            ("Screw_count", g(p, D100["screw"])),
+            ("Tool_Stop_Status", g(p, D100["toolstop"])),
+        ]
+
+    def _append_xml(self, entry):
+        """entry is the list of (tag, value) pairs from _vendor_entry."""
         if not self.cfg.get("xml_enabled", True):
             return
         fh = getattr(self, "xml_fh", None)
@@ -76,12 +134,7 @@ class RecordingMixin:
             fh = getattr(self, "xml_fh", None)
             if not fh:
                 return
-        keys = [c.replace(" ", "_").replace("/", "_") for c in self.COLUMNS]
-        fh.write("  <LogEntry>\n")
-        for k, v in zip(keys, rec):
-            fh.write(f"    <{k}>{self._xesc(v)}</{k}>\n")
-        fh.write("  </LogEntry>\n")
-        fh.flush()
+        fh.append("".join(f"<{k}>{self._xesc(v)}</{k}>\r\n" for k, v in entry))
         if hasattr(self, "scan_state") and self.xml_file_path:
             self.scan_state.configure(
                 text=f"Logging \u2192 {os.path.basename(self.xml_file_path)}",

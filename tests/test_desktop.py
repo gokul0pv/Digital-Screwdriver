@@ -59,6 +59,114 @@ class ReceiveTest(unittest.TestCase):
             self.assertEqual(app.counts["OK"], 2)
 
 
+    def test_part_xml_matches_the_vendor_file(self):
+        """<serial>.xml byte for byte like the vendor app's FIC00000001.xml; a second
+        scan of the same serial appends to the same file."""
+        with TemporaryDirectory() as directory, patch.object(config, "DATA_DIR", directory), \
+                patch.object(config, "CONFIG_PATH", os.path.join(directory, "settings.json")):
+            app = Desktop(lambda *args, **kwargs: None, {})
+            app.csv_autosave.set(False)
+            app.cfg.update(xml_dir=directory, barcode_len="11", barcode_prefix="FIC")
+            app.scan("FIC00000001")
+            path = os.path.join(directory, "FIC00000001.xml")
+            self.assertEqual(app.xml_file_path, path)
+            fields = ["DATA100"] + [""] * 27
+            for key, value in dict(Y="2026", M="12", D="01", h="17", m="47", s="53",
+                                   devid="001", toolsn="T00VE00001__________",
+                                   devsn="C00Z-E00001_________", count="0000000101",
+                                   job="01", seq="01", progunit="01", torque="0005.0200",
+                                   tqunit="2", ftime="0003.1430", fthread="0013.6",
+                                   screw="00/01", status="OKALL", toolstop="0").items():
+                fields[D100[key]] = value
+            app._on_rx(",".join(fields), "DATA100", False)
+            expected = (
+                "<LogEntries>\r\n<LogEntry>\r\n<User>Administrator</User>\r\n"
+                "<Date_Time>2026-12-01 17:47:53</Date_Time>\r\n<Barcode>FIC00000001</Barcode>\r\n"
+                "<Status>OKALL</Status>\r\n<Tool_SN>T00VE00001__________</Tool_SN>\r\n"
+                "<Device_SN>C00Z-E00001_________</Device_SN>\r\n"
+                "<Device_Count>0000000101</Device_Count>\r\n<Job>01</Job>\r\n"
+                "<Sequence>01</Sequence>\r\n<Program_unit>01</Program_unit>\r\n"
+                "<Torque>0005.0200</Torque>\r\n<Torque_unit>2</Torque_unit>\r\n"
+                "<Fastening_time>0003.1430</Fastening_time>\r\n"
+                "<Fastening_thread>0013.6</Fastening_thread>\r\n<Screw_count>00/01</Screw_count>\r\n"
+                "<Tool_Stop_Status>0</Tool_Stop_Status>\r\n</LogEntry>\r\n</LogEntries>")
+            self.assertEqual(Path(path).read_bytes(), expected.encode("ascii"))
+            self.assertEqual(app.state["device_id"], "001")
+
+            app.scan("FIC00000002")                      # another part: its own file
+            app.scan("FIC00000001")                      # the first part again: appended
+            fields[D100["count"]] = "0000000102"
+            app._on_rx(",".join(fields), "DATA100", False)
+            text = Path(path).read_bytes().decode("ascii")
+            self.assertEqual(text.count("<LogEntry>"), 2)
+            self.assertTrue(text.endswith("</LogEntry>\r\n</LogEntries>"))
+            # no timestamped names, no empty file for the part that had no result
+            self.assertEqual([f for f in os.listdir(directory) if f.endswith(".xml")],
+                             ["FIC00000001.xml"])
+
+    def test_multi_screw_part_file_holds_one_count_cycle(self):
+        """Like the vendor's FIC00000003.xml: every screw of the count (OK___, 1NG-F, ...,
+        OKALL at 00/08) with the raw status; a result after OKALL is the next part's."""
+        with TemporaryDirectory() as directory, patch.object(config, "DATA_DIR", directory), \
+                patch.object(config, "CONFIG_PATH", os.path.join(directory, "settings.json")):
+            app = Desktop(lambda *args, **kwargs: None, {})
+            app.csv_autosave.set(False)
+            app.cfg.update(xml_dir=directory, barcode_len="11", barcode_prefix="FIC",
+                           xml_unassigned=False)
+            app.scan("FIC00000003")
+            cycle = [("OK___", "07/08"), ("1NG-F", "07/08")] + [
+                ("OK___", f"{n:02d}/08") for n in range(6, 0, -1)] + [("OKALL", "00/08")]
+            fields = ["DATA100"] + [""] * 27
+            for number, (status, screw) in enumerate(cycle + [("OK___", "07/08")]):
+                fields[D100["count"]] = f"{10512 + number:010d}"
+                fields[D100["status"]], fields[D100["screw"]] = status, screw
+                app._on_rx(",".join(fields), "DATA100", False)
+            text = Path(directory, "FIC00000003.xml").read_bytes().decode("ascii")
+            self.assertEqual(text.count("<LogEntry>"), 9)          # the cycle, not the 10th
+            self.assertIn("<Status>OK___</Status>", text)
+            self.assertIn("<Status>1NG-F</Status>", text)
+            self.assertTrue(text.endswith(
+                "<Screw_count>00/08</Screw_count>\r\n<Tool_Stop_Status></Tool_Stop_Status>\r\n"
+                "</LogEntry>\r\n</LogEntries>"))
+            self.assertEqual(app.state["barcode"], "")              # waiting for the next part
+            self.assertIn("scan the next part", app.state["scan_note"])
+            self.assertEqual(len(app.records), 10)                  # the data log keeps all
+
+    def test_only_the_default_link_is_tried_and_bad_setup_stays_quiet(self):
+        with TemporaryDirectory() as directory, patch.object(config, "DATA_DIR", directory), \
+                patch.object(config, "CONFIG_PATH", os.path.join(directory, "settings.json")):
+            app = Desktop(lambda *args, **kwargs: None, {})
+            app.link_prefs.update(conn_mode="Ethernet (TCP)", conn_host="", conn_tcpport="",
+                                  auto_connect=True)
+            with patch("kltcg_studio.desktop.candidate_ports") as ports:
+                result = app.open_controller(app.link_prefs.copy(), threading.Event())
+            ports.assert_not_called()                    # LAN default: no COM port probing
+            self.assertIsNone(result[0])
+            self.assertFalse(result[4])                  # incomplete setup: no retry loop
+            app.on_opened(app.link_id, *result)
+            self.assertEqual(app.state["link"]["status"], "error")
+            self.assertIn("Set up the connection", app.state["link"]["text"])
+            self.assertEqual(app.timers, [])
+
+    def test_set_point_is_asked_again_until_answered(self):
+        with TemporaryDirectory() as directory, patch.object(config, "DATA_DIR", directory), \
+                patch.object(config, "CONFIG_PATH", os.path.join(directory, "settings.json")):
+            app = Desktop(lambda *args, **kwargs: None, {})
+            asked = []
+            app.engine.running = True
+            app._refresh_setpoint = lambda: (asked.append(1), setattr(app, "_sp_asked", time.monotonic()))
+            app._note_program("01")
+            app._note_program("01")                      # unanswered, too soon: no repeat
+            self.assertEqual(len(asked), 1)
+            app._sp_asked -= 6
+            app._note_program("01")                      # still unanswered after 5 s
+            self.assertEqual(len(asked), 2)
+            app.setpoint = {"torque": "5"}
+            app._sp_asked -= 6
+            app._note_program("01")                      # answered: no more reads
+            self.assertEqual(len(asked), 2)
+
+
 class ServiceTest(unittest.TestCase):
     def setUp(self):
         self.temp = TemporaryDirectory()

@@ -68,6 +68,7 @@ class ProtocolEngine:
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         self.raw_path = os.path.join(self.log_dir, f"kltcg_raw_{ts}.log")
         self.raw_fh = open(self.raw_path, "a", encoding="utf-8")
+        self._session_rx = self.stats["rx"]
         self._raw(f"=== session start ({self.tp.kind}) ===")
         self.running = True
         self.rx_thread = threading.Thread(target=self._loop, daemon=True)
@@ -85,6 +86,14 @@ class ProtocolEngine:
             if self.raw_fh:
                 self.raw_fh.close()
                 self.raw_fh = None
+                # A port probe or a retry that heard nothing leaves a 2-line file every few
+                # seconds while the controller is off (150+ files a day). Keep only sessions
+                # in which the controller spoke.
+                if self.stats["rx"] == getattr(self, "_session_rx", -1):
+                    try:
+                        os.remove(self.raw_path)
+                    except OSError:
+                        pass
 
     def _raw(self, text):
         with self.raw_lock:

@@ -25,7 +25,7 @@ public sealed partial class MainWindow
             return;
         if (AccessFor(destination) is { } access && !HasAccess(access))
         {
-            Navigation.SelectedItem = FindNavigationItem(page);
+            RestoreSelection();
             NavigateAfterSignIn = item;
             if (!await SignInAsync(access))
                 NavigateAfterSignIn = null;
@@ -33,7 +33,7 @@ public sealed partial class MainWindow
         }
         if (!ready && destination != "dashboard")
         {
-            Navigation.SelectedItem = FindNavigationItem(page);
+            RestoreSelection();
             return;
         }
         page = destination;
@@ -47,24 +47,48 @@ public sealed partial class MainWindow
         }
         if (!pages.TryGetValue(page, out var view))
         {
-            view = page switch
+            try
             {
-                "log" => MakeLog(),
-                "connection" => MakeConnection(),
-                "torque" => Scroll(MakeFormPage("torque", "Torque setup",
-                    "Load the running program’s final step before changing torque, limits or RPM.")),
-                "engineering" => MakeEngineering(),
-                "console" => MakeConsole(),
-                _ => MakePreferences()
-            };
+                view = page switch
+                {
+                    "log" => MakeLog(),
+                    "connection" => MakeConnection(),
+                    "torque" => Scroll(MakeFormPage("torque", "Torque setup",
+                        "Load the running program’s final step before changing torque, limits or RPM.")),
+                    "engineering" => MakeEngineering(),
+                    "console" => MakeConsole(),
+                    _ => MakePreferences()
+                };
+            }
+            catch (Exception error)
+            {
+                // async void: an escaping exception would end the process.
+                ReportUiError(error);
+                page = "dashboard";
+                Dashboard.Visibility = Visibility.Visible;
+                OtherPage.Visibility = Visibility.Collapsed;
+                DispatcherQueue.TryEnqueue(() => Navigation.SelectedItem = DashboardItem);
+                return;
+            }
             pages[page] = view;
         }
         OtherPage.Children.Add(view);
         if (page == "console")
             RefreshConsole();
+        if (page == "log" && logAutoScroll?.IsChecked == true && results.Count > 0)
+            dataLog?.ScrollIntoView(results[^1]);
     }
 
     private NavigationViewItem? NavigateAfterSignIn;
+
+    // NavigationView ignores a SelectedItem change made inside its own SelectionChanged handler:
+    // the highlight moves back but the view keeps the refused item as selected, so a later
+    // selection of that item (after sign-in) is a no-op. Restore the selection after the handler.
+    private void RestoreSelection()
+    {
+        string current = page;
+        DispatcherQueue.TryEnqueue(() => Navigation.SelectedItem = FindNavigationItem(current));
+    }
 
     private NavigationViewItem FindNavigationItem(string tag) =>
         Navigation.MenuItems.Concat(Navigation.FooterMenuItems).OfType<NavigationViewItem>()
@@ -293,8 +317,8 @@ public sealed partial class MainWindow
             string current = StateText(key, Text(descriptor.GetProperty("value")));
             string[] choices = descriptor.GetProperty("choices").EnumerateArray().Select(Text).ToArray();
             FrameworkElement field = choices.Length == 0 ? Field(label, current) : Choice(label, choices, current);
-            fields.Add(label, field);
-            fieldControls.Add(key, field);
+            fields[label] = field;
+            fieldControls[key] = field;
             AddCell(label.StartsWith("Slot ", StringComparison.Ordinal) ? rawGrid : grid, field);
         }
         if (form == "torque")
@@ -388,7 +412,7 @@ public sealed partial class MainWindow
         var unassigned = Toggle("Include results without a barcode in XML", "xml_unassigned");
         var csv = Toggle("Auto-save CSV results", "csv_autosave");
         var theme = Choice("Theme", new[] { "System", "Light", "Dark" }, TitleCase(StateText("theme", Pref("theme"))));
-        fieldControls.Add("theme", theme);
+        fieldControls["theme"] = theme;
         theme.SelectionChanged += (_, _) => ApplyTheme(Read(theme));
         var blur = Toggle("Native window blur", "window_blur");
         blur.Toggled += (_, _) => ApplyBlur(blur.IsOn);
@@ -487,7 +511,8 @@ public sealed partial class MainWindow
         header.Children.Add(consoleHeaders);
         consoleOutput = new TextBlock { FontFamily = new FontFamily("Consolas"), IsTextSelectionEnabled = true,
                                         TextWrapping = TextWrapping.Wrap };
-        var log = Card(new ScrollViewer { Content = consoleOutput, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        consoleScroll = new ScrollViewer { Content = consoleOutput, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var log = Card(consoleScroll);
         Grid.SetRow(log, 1);
         view.Children.Add(header);
         view.Children.Add(log);
@@ -499,7 +524,14 @@ public sealed partial class MainWindow
         if (consoleOutput is null || consoleHeaders is null)
             return;
         consoleDirty = false;
+        // Follow new frames while the view is at the bottom; leave it alone while someone reads older lines.
+        bool follow = consoleScroll is null || consoleScroll.VerticalOffset >= consoleScroll.ScrollableHeight - 24;
         consoleOutput.Text = string.Join("\n", consoleLines.TakeLast(250));
+        if (follow && consoleScroll is not null)
+        {
+            consoleScroll.UpdateLayout();
+            consoleScroll.ChangeView(null, consoleScroll.ScrollableHeight, null, disableAnimation: true);
+        }
         consoleHeaders.Text = latestHeaders.ValueKind == JsonValueKind.Object
             ? string.Join("   ·   ", latestHeaders.EnumerateObject().Select(p => $"{p.Name}  {Text(p.Value)}"))
             : "";
@@ -534,7 +566,7 @@ public sealed partial class MainWindow
     private TextBlock LiveText(string key, string fallback)
     {
         var text = Caption(StateText(key, fallback));
-        fieldControls.Add(key, text);
+        fieldControls[key] = text;
         return text;
     }
 

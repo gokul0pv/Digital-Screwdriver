@@ -340,7 +340,7 @@ class AutoScale:
         self.root, self.dw, self.dh = root, design_w, design_h
         self.lo, self.hi, self.on_change = lo, hi, on_change
         self.current = 1.0
-        self._job = None
+        self._job = self._zoom_job = None
         root.bind("<Configure>", self._on_configure, add="+")
 
     def factor(self, width=None, height=None):
@@ -363,6 +363,21 @@ class AutoScale:
         if abs(f - self.current) < 0.05:
             return
         self.current = f
+        zoomed = self.root.state() == "zoomed"
+        # customtkinter re-applies geometry, minsize and maxsize to the window on every
+        # scaling change. On a maximized window that can drop it to a normal window left at
+        # the maximized position, with its title bar and left edge off screen.
         ctk.set_widget_scaling(f)
+        if zoomed:
+            def keep_zoomed():
+                try:
+                    if self.root.state() != "zoomed":
+                        self.root.state("zoomed")
+                except tk.TclError:
+                    pass
+            # customtkinter restores min/max size 1000 ms after a scaling change
+            if self._zoom_job:
+                self.root.after_cancel(self._zoom_job)
+            self._zoom_job = self.root.after(1100, keep_zoomed)
         if self.on_change:
             self.on_change(f)
