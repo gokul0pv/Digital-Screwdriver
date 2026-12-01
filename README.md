@@ -1,14 +1,14 @@
 # KL-TCG Studio (Digital Screwdriver)
 
 A desktop data logger and programming tool for **Kilews KL-TCG torque controllers** (electric screwdrivers).
-It talks to the controller over RS-232 / USB-serial (or a serial-over-TCP bridge), shows every tightening result
+It connects over RS-232 / USB-serial or a LAN TCP endpoint carrying KL-TCG frames, shows tightening results
 live on an operator dashboard, and records each result against the part's barcode.
 
 I wrote it for a production line where each screw's torque, time and OK/NG result has to be traced to a part
 serial number, and where operators and engineers need to change the controller's settings without
 using the controller's small front panel.
 
-![Dashboard](docs/screenshots/dashboard-light.png)
+The Windows app uses native WinUI 3 controls, Desktop Acrylic and the existing KL-TCG protocol engine.
 
 ## Features
 
@@ -27,10 +27,11 @@ using the controller's small front panel.
   and out, so what you type and read matches the controller's own screen.
 - **Raw console** - send and inspect protocol frames for diagnosis.
 - **Robust link** - duplicate results are filtered (the controller repeats a result until the PC acknowledges it) and every frame sent carries a valid checksum and key.
-- **Connects by itself** - finds the controller's serial port at start-up, shows a Connecting screen until it
-  is connected, and reconnects when the cable is pulled and plugged back in.
-- **UI** - Windows' own font (Segoe UI Variable on Windows 11, Segoe UI on Windows 10), light and dark themes, collapsible sidebar, scales from small panel PCs to 4K, text colours checked against
-  WCAG contrast.
+- **Connects by itself** - starts with the saved RS-232 or LAN preference and reconnects after a link drop.
+- **Native Windows UI** - adaptive navigation, system/light/dark themes, optional Desktop Acrylic and virtualized
+  data-log rows. Connection attempts, controller I/O and file logging run outside the window process.
+
+### Classic interface screenshots
 
 | Start-up: connecting | Settings > Connection |
 |---|---|
@@ -50,40 +51,49 @@ using the controller's small front panel.
 
 ## Install
 
-Python 3.9+ (tested on 3.11, Windows 10).
+The WinUI app requires Windows 10 build 19041 or newer on x64, Python 3.9+ and `pyserial`.
+The app uses the x64 .NET 8 Runtime. Install the x64 .NET 8 SDK to build from source. The build includes the Windows App SDK runtime.
 
 ```bash
 git clone https://github.com/gokul0pv/Digital-Screwdriver.git
 cd Digital-Screwdriver
-pip install -r requirements.txt
+python -m pip install -r winui/backend-requirements.txt
+run.bat
 ```
+
+Use `dotnet build winui/KltcgStudio.csproj -c Release` after editing source files. Use
+`python main.py --classic` for the original interface after installing `requirements.txt`.
 
 ## How to use
 
-1. **Connect the controller** with an RS-232 / USB-serial cable.
-2. Start the app with `python main.py`. A **Connecting** screen appears while the app tries each serial port
-   (the last one that worked first) and connects to the one the screwdriver answers on. The screen closes by
-   itself once connected. If no controller answers, it keeps trying every few seconds;
-   *Continue without controller* opens the app anyway.
-3. The status pill at the top right always shows the link: *Searching*, *Connected · COM10*,
-   *Controller not found* or *Connection lost*. A dropped link reconnects by itself. Click the pill to open
-   **Settings > Connection** (engineer), where the port, baud rate or an Ethernet (TCP) link can be set by hand.
+1. Start the app with `run.bat` or `python main.py`. The dashboard opens immediately and the status button shows the connection attempt.
+2. Sign in as Engineer, open **Connection** and choose **RS-232** or **LAN** under **Default connection**.
+   For RS-232, enter the COM port or leave it blank to detect the controller. For LAN, enter the address and TCP port.
+3. Select **Save and connect**. With automatic connection enabled, the app uses the saved selection on startup and retries a dropped link.
+   **Disconnect** stops retries for the current session. These commands can override the saved endpoint for one launch.
    ```bash
-   python main.py --port COM6 --connect                # skip the search, use this port
-   python main.py --tcp 192.168.1.50:4001 --connect    # serial-over-TCP bridge
+   python main.py --port COM6
+   python main.py --tcp 192.168.1.50:4001
    ```
+   The LAN endpoint must carry the bidirectional KL-TCG protocol. The simulator verifies TCP writes and read-back.
+   A transparent serial-to-LAN bridge forwards the same frames and keeps RS-232 as the controller’s output setting.
+   Direct controller LAN behavior depends on its model, firmware and configured endpoint. Setting the app’s default
+   connection never changes the controller’s **Output Select** parameter.
+
+   **Preferences > Appearance** includes a **Native window blur** toggle for stations that use a solid background.
 4. **Operator**: on the *Dashboard* scan the part's barcode (the field is always ready) and tighten. Each result
    appears on the big card, in the counters and in *Data Log*. Results are saved automatically.
 5. **Sign in** with the button at the bottom of the sidebar. Choose *Operator* or *Engineer* and enter that
    password. First passwords: operator `1234`, engineer `admin`. The engineer changes both under
-   *Settings > Security*.
+   **Preferences > Change password**.
 6. **Operator - Torque Setup**: press **Load from controller**. The page shows the program and step the
    controller is running, with its set torque, HI / LO torque, unit and RPM. Change them and press
    **Write to controller**. Changing the unit converts the numbers so the torque stays the same.
-7. **Engineer - Settings**: read the controller's current settings, step, program or job sequence, edit them
+7. **Engineer - Controller**: read the controller's current settings, step, program or job sequence, edit them
    and press **Write to controller**. Step torque is shown in the controller's unit.
 8. **Export**: *Data Log* has *Export CSV* / *Export XML*. Auto-saved files go in `logs/` and `XMLFiles/`
-   next to the app.
+   next to the source checkout when running through `run.bat`. Direct executable launches use
+   `%LOCALAPPDATA%/KltcgStudio` as the default data directory.
 
 ### Try it without a controller
 
@@ -91,16 +101,18 @@ A simulator that behaves like a KL-TCG controller is included:
 
 ```bash
 python simulator.py                      # listens on 127.0.0.1:7001
-python main.py --tcp 127.0.0.1:7001 --connect
+python main.py --tcp 127.0.0.1:7001
 ```
 
 ## Project layout
 
 ```
-main.py                    entry point
+main.py                    Windows launcher (use --classic for Tk)
+winui/                     WinUI 3 window and private controller-service client
 simulator.py               fake controller for testing without hardware
 kltcg_studio/
-  app.py                   KLTCGStudio class (assembled from the mixins below) and main()
+  desktop.py               controller service for WinUI
+  app.py                   classic KLTCGStudio window
   config.py                saved settings (password hash, barcode rules, folders)
   protocol/
     constants.py           parameter maps, write templates
@@ -132,6 +144,7 @@ The command set follows the Kilews KL-TCG hardware manual and was verified on a 
 ## Tests
 
 ```bash
+python -m unittest tests.test_desktop -v    # saved transport, LAN write/read-back and reconnect
 python -m unittest tests.test_studio -v     # 52 tests: protocol frames, unit conversion, roles, port search,
                                             # operator torque setup end-to-end, every button A-Z / Z-A,
                                             # screen sizes 760x520 -> 3840x2160, CSV/XML output
@@ -143,7 +156,8 @@ The UI tests run against the simulator, so no hardware is needed. They open real
 
 ## Tech
 
-Python, CustomTkinter / Tkinter, pyserial, threading + queues for the I/O thread, Pillow for icons.
+WinUI 3 with .NET 8 and Windows App SDK, Python with pyserial for the controller service.
+The classic interface uses CustomTkinter and Pillow.
 
 ## License
 

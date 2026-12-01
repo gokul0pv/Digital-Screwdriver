@@ -1,6 +1,7 @@
 """Pure helpers to parse, format and validate protocol frames."""
 
 from datetime import datetime
+import math
 
 
 def g(parts, idx, default=""):
@@ -31,7 +32,7 @@ def fmt_field(raw, kind, spec=0):
     if kind == "int":
         try:
             return str(int(round(float(raw))))
-        except ValueError:
+        except (ValueError, OverflowError):
             return raw
     if kind == "float":
         dec = 2 if spec is None else spec
@@ -55,6 +56,8 @@ def validate_field(raw, kind, lo, hi):
         val = float(raw)
     except (TypeError, ValueError):
         return "not a number"
+    if not math.isfinite(val):
+        return "not a finite number"
     if lo is not None and val < lo:
         return f"below minimum {lo:g}"
     if hi is not None and val > hi:
@@ -64,7 +67,8 @@ def validate_field(raw, kind, lo, hi):
 
 def fnum(v, default=0.0):
     try:
-        return float(v)
+        value = float(v)
+        return value if math.isfinite(value) else default
     except (TypeError, ValueError):
         return default
 

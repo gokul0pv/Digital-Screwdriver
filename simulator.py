@@ -230,7 +230,8 @@ class Controller:
         srv.listen(1)
         self.srv = srv
         self.running = True
-        print(f"KL-TCG simulator on socket://127.0.0.1:{port}")
+        if not self.quiet:
+            print(f"KL-TCG simulator on socket://127.0.0.1:{port}")
         threading.Thread(target=self._status_loop, daemon=True).start()
         threading.Thread(target=self._work_loop, daemon=True).start()
         while self.running:
@@ -238,7 +239,8 @@ class Controller:
                 conn, addr = srv.accept()
             except OSError:
                 return
-            print("client", addr)
+            if not self.quiet:
+                print("client", addr)
             with self.lock:
                 self.conn = conn
             buf = b""
@@ -259,8 +261,11 @@ class Controller:
                             if not self.quiet:
                                 print("bad frame ignored:", exc)
             with self.lock:
-                self.conn = None
-            print("client gone")
+                if self.conn is conn:
+                    self.conn = None
+            conn.close()
+            if not self.quiet:
+                print("client gone")
 
     def _status_loop(self):
         while self.running:

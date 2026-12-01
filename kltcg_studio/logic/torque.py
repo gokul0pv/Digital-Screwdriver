@@ -1,11 +1,10 @@
 """Torque unit, the dashboard set point and the operator's torque setup."""
 
-from tkinter import messagebox
 from ..protocol.constants import TS_TEMPLATE, TS_TORQUE_FIELDS
 from ..protocol.engine import ProtocolEngine
 from ..protocol.frames import fmt_field, fnum, g
 from ..protocol.units import SETTING_CODES, SETTING_UNITS, WIRE_UNIT, convert_display, decimals, display_to_wire, wire_to_display
-from ..ui.theme import BAD, GOOD, MUTED
+from .feedback import BAD, GOOD, MUTED
 
 # {CMD121} / {ANS124} step slots used by the operator's torque setup
 STEP_NO, STEP_RPM, STEP_TORQUE, STEP_HI, STEP_LO = 1, 3, 7, 12, 13
@@ -63,12 +62,22 @@ class TorqueMixin:
         n = int(fnum(prog, 0))
         if n > 0 and n != self.active_prog:
             self.active_prog = n
+            self.active_step = self.setpoint = None
             self._refresh_setpoint()
 
-    def _send_later(self, ms, key, cmd, extra, tc=True):
-        """Space commands out: the controller handles one frame at a time."""
+    def _send_later(self, ms, key, cmd, extra, tc=True, source="query"):
+        """Space commands out and keep each command on its original link."""
         self._cancel(key)
-        self._jobs[key] = self.root.after(ms, lambda: self._send_simple(cmd, extra, tc))
+        engine = self.engine
+        session = engine.session_id
+
+        def send():
+            self._jobs.pop(key, None)
+            if engine is self.engine and engine.tp.is_open and session == engine.session_id:
+                engine.send_frame(ProtocolEngine.build(cmd, self._stamp() + extra, tc),
+                                  source=source)
+
+        self._jobs[key] = self.root.after(ms, send)
 
     def _refresh_setpoint(self):
         """Read the running program to find its step, then read that step."""
@@ -214,7 +223,7 @@ class TorqueMixin:
         if not self.engine.running:
             self._op_note("Connect to the controller first.", BAD)
             return
-        if not sp or sp["step"] != self.active_step:
+        if not sp or sp["step"] != self.active_step or sp["prog"] != self.active_prog:
             self._op_note("Press Load first, so the rest of the step is kept.", BAD)
             return
         unit = self._op_unit()
@@ -224,7 +233,7 @@ class TorqueMixin:
             return
         problems, wire, rpm = self._op_check()
         if problems:
-            messagebox.showerror("Write blocked", "\n".join(problems))
+            self._write_error("Write blocked", "\n".join(problems))
             return
 
         payload = list(TS_TEMPLATE)
@@ -244,22 +253,24 @@ class TorqueMixin:
                  f"RPM          {rpm}"]
         if new_unit:
             lines.append(f"Torque unit  {self.ctrl_unit or '?'} → {unit}")
-        if not messagebox.askyesno(
-                "Write to controller",
-                f"Program {sp['prog']}, step {sp['step']}:\n\n" + "\n".join(lines)
-                + "\n\nSend this to the controller?"):
-            return
-        if new_unit:
-            settings = [fmt_field(v.get() or "0", "int") for v in self.ctrl_raw][:16]
-            settings[2] = SETTING_CODES[unit]
-            self.engine.send_frame(ProtocolEngine.build(
-                "CMD103", self._stamp() + settings, trailing_comma=False), source="write")
-        step_frame = lambda: self.engine.send_frame(   # noqa: E731
-            ProtocolEngine.build("CMD121", self._stamp() + payload, trailing_comma=tc),
-            source="write")
-        if new_unit:
-            self._cancel("op_step")
-            self._jobs["op_step"] = self.root.after(400, step_frame)
-        else:
-            step_frame()
-        self._op_note("Written. The values are read back from the controller.", GOOD)
+        settings = [fmt_field(v.get() or "0", "int") for v in self.ctrl_raw][:16]
+        settings[2] = SETTING_CODES[unit]
+
+        def send():
+            if (self.active_prog, self.active_step) != (sp["prog"], sp["step"]):
+                self._write_error("Write blocked", "The running step changed. Load it again before writing.")
+                return
+            if new_unit:
+                ok = self.engine.send_frame(ProtocolEngine.build(
+                    "CMD103", self._stamp() + settings, trailing_comma=False), source="write")
+                if ok:
+                    self._send_later(400, "op_step", "CMD121", payload, tc, source="write")
+            else:
+                ok = self.engine.send_frame(ProtocolEngine.build(
+                    "CMD121", self._stamp() + payload, tc), source="write")
+            if ok:
+                self._op_note("Write sent. Waiting for controller read-back.", GOOD)
+
+        self._confirm_write("Write to controller",
+                            f"Program {sp['prog']}, step {sp['step']}:\n\n"
+                            + "\n".join(lines), send)

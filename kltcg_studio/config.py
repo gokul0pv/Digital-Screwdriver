@@ -4,12 +4,15 @@ import os
 import json
 import hashlib
 import secrets
+import tempfile
 
 
-CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".kltcg_studio.json")
+CONFIG_PATH = os.environ.get("KLTCG_CONFIG_PATH") or os.path.join(
+    os.path.expanduser("~"), ".kltcg_studio.json")
 # FIX: logs/ and XMLFiles/ used to be created in whatever folder the app was
 # started from (a shortcut, VS Code, ...). They now live next to this file.
-DATA_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA_DIR = os.environ.get("KLTCG_DATA_DIR") or os.path.dirname(
+    os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_PASSWORD = "admin"           # engineer
 DEFAULT_OPERATOR_PASSWORD = "1234"
 
@@ -26,7 +29,9 @@ def load_config():
            "xml_unassigned": True}
     try:
         with open(CONFIG_PATH, encoding="utf-8") as fh:
-            cfg.update(json.load(fh))
+            saved = json.load(fh)
+            if isinstance(saved, dict):
+                cfg.update(saved)
     except (OSError, ValueError):
         pass
     if not cfg.get("salt") or not cfg.get("pw_hash"):
@@ -39,9 +44,16 @@ def load_config():
 
 
 def save_config(cfg):
+    path = None
     try:
-        with open(CONFIG_PATH, "w", encoding="utf-8") as fh:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False,
+                                         dir=os.path.dirname(os.path.abspath(CONFIG_PATH))) as fh:
+            path = fh.name
             json.dump(cfg, fh, indent=2)
+        os.replace(path, CONFIG_PATH)
         return True, CONFIG_PATH
     except OSError as exc:
         return False, str(exc)
+    finally:
+        if path and os.path.exists(path):
+            os.unlink(path)

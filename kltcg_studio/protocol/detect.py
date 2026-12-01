@@ -37,7 +37,7 @@ def probe(url, baud, listen=1.2, answer=1.8):
     if serial is None:
         return False
     try:
-        port = serial.serial_for_url(url, baudrate=baud, timeout=0.2)
+        port = serial.serial_for_url(url, baudrate=baud, timeout=0.2, write_timeout=0.5)
     except (serial.SerialException, OSError, ValueError):
         return False
     try:

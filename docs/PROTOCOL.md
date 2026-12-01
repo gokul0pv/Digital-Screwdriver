@@ -1,11 +1,13 @@
 # KL-TCG serial protocol (as implemented in KL-TCG Studio)
 
 Commands follow the Kilews KL-TCG hardware manual; frame details were checked against captured traffic from a real KL-TCG controller.
-Source of truth for the code is `kltcg_studio.py` (`ProtocolEngine`).
+The shared engine is `kltcg_studio/protocol/engine.py`.
 
 ## Transport
 RS-232 / USB-serial, 115200 baud, 8N1, ASCII, one `\n`-terminated line per read. The controller can also be
-reached through a serial-over-TCP bridge (the app's "Ethernet (TCP)" mode). Several frames can share one line.
+reached through a transparent serial-over-TCP bridge using the app’s LAN mode. The LAN connection sends the
+same commands and requires a KL-TCG reply before it enables writes. The controller's native Ethernet port
+must expose a compatible bidirectional endpoint. Several frames can share one line.
 
 ## Frame
 ```

@@ -2,7 +2,6 @@
 
 import threading
 import queue
-import time
 import os
 from datetime import datetime
 from .frames import pc_stamp
@@ -42,6 +41,8 @@ class ProtocolEngine:
         self.log_dir = log_dir
         self.raw_fh = None
         self.raw_path = None
+        self.raw_lock = threading.Lock()
+        self.session_id = 0
 
         self.stats = {"rx": 0, "tx": 0}
         self.headers_seen = {}
@@ -49,13 +50,21 @@ class ProtocolEngine:
     # ---- lifecycle ----------------------------------------------------
     def connect_serial(self, port, baud):
         self.tp.open_serial(port, baud)
-        self._start()
+        self._start_or_close()
 
     def connect_tcp(self, host, port):
         self.tp.open_tcp(host, port)
-        self._start()
+        self._start_or_close()
+
+    def _start_or_close(self):
+        try:
+            self._start()
+        except Exception:
+            self.disconnect()
+            raise
 
     def _start(self):
+        self.buf = b""
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         self.raw_path = os.path.join(self.log_dir, f"kltcg_raw_{ts}.log")
         self.raw_fh = open(self.raw_path, "a", encoding="utf-8")
@@ -66,18 +75,31 @@ class ProtocolEngine:
 
     def disconnect(self):
         self.running = False
-        time.sleep(0.25)
+        self.session_id += 1
         self.tp.close()
+        if self.rx_thread and self.rx_thread is not threading.current_thread():
+            self.rx_thread.join(timeout=0.7)
         if self.raw_fh:
             self._raw("=== session end ===")
-            self.raw_fh.close()
-            self.raw_fh = None
+        with self.raw_lock:
+            if self.raw_fh:
+                self.raw_fh.close()
+                self.raw_fh = None
 
     def _raw(self, text):
-        if self.raw_fh:
-            ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-            self.raw_fh.write(f"[{ts}] {text}\n")
-            self.raw_fh.flush()
+        with self.raw_lock:
+            if self.raw_fh:
+                ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+                try:
+                    self.raw_fh.write(f"[{ts}] {text}\n")
+                    self.raw_fh.flush()
+                except OSError as error:
+                    try:
+                        self.raw_fh.close()
+                    except OSError:
+                        pass
+                    self.raw_fh = None
+                    self.q.put(("err", f"Raw frame logging stopped: {error}"))
 
     # ---- frame IO --------------------------------------------------------
     def send_frame(self, frame: str, source="manual"):
@@ -87,7 +109,8 @@ class ProtocolEngine:
         try:
             self.tp.write((frame + "\r\n").encode("ascii", errors="replace"))
         except Exception as exc:
-            self.q.put(("err", f"[{source}] send failed: {exc}"))
+            if self.running or source != "auto-ack":
+                self.q.put(("err", f"[{source}] send failed: {exc}"))
             return False
         self.stats["tx"] += 1
         self._raw(f"TX [{source}] {frame}")
@@ -131,7 +154,7 @@ class ProtocolEngine:
                     break
                 b = self.buf.find(b"}", a)
                 if b == -1:
-                    self.buf = self.buf[a:]
+                    self.buf = self.buf[a:] if len(self.buf) - a <= 65536 else b""
                     break
                 nxt = self.buf.find(b"{", a + 1)
                 if nxt != -1 and nxt < b:
@@ -141,7 +164,8 @@ class ProtocolEngine:
                     continue
                 body = self.buf[a + 1:b].decode("ascii", "replace")
                 self.buf = self.buf[b + 1:]
-                self._dispatch(body)
+                if self.running:
+                    self._dispatch(body)
 
     def _dispatch(self, body, truncated=False):
         if not body:

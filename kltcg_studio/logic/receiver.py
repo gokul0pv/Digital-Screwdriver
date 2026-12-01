@@ -4,7 +4,7 @@ import queue
 from ..protocol.constants import ANS108_START_SIGNAL, ANS108_TO_CMD103, CTRL_MAP, D100, INCDEC, OPERATION_MODE, R100, TOOL_STOP, TORQUE_UNITS, TS_TORQUE_FIELDS
 from ..protocol.frames import clean_sn, fnum, g, req101_barcode
 from ..protocol.units import DATA100_TO_SETTING, wire_to_display
-from ..ui.theme import GOOD
+from .feedback import GOOD
 
 
 class ReceiverMixin:
@@ -47,7 +47,11 @@ class ReceiverMixin:
                 self._cons(f"RX {{{body}}}{suffix}", tag)
         self._update_headers()
 
+        if truncated:
+            return
         parts = body.split(",")
+        if len(parts) < {"REQ100": 25, "DATA100": 26, "DATA101": 3}.get(hdr, 1):
+            return
         if hdr == "REQ100":
             self._on_req100(parts)
         elif hdr == "DATA100":
@@ -70,10 +74,15 @@ class ReceiverMixin:
 
     def _is_repeat(self, body):
         parts = body.split(",")
-        return g(parts, D100["count"]) == self.last_device_count
+        return self._result_key(parts) == self.last_device_count
+
+    @staticmethod
+    def _result_key(parts):
+        return (clean_sn(g(parts, D100["devsn"])), g(parts, D100["devid"]),
+                g(parts, D100["count"]))
 
     def _update_headers(self):
-        for h, n in self.engine.headers_seen.items():
+        for h, n in self.engine.headers_seen.copy().items():
             if self.htree.exists(h):
                 self.htree.item(h, values=(h, n))
             else:
@@ -163,9 +172,10 @@ class ReceiverMixin:
         v["Screw Count"].set(screw or "--")
 
         # only a NEW device count is a genuinely new tightening record
-        if count == self.last_device_count:
+        key = self._result_key(p)
+        if key == self.last_device_count:
             return
-        self.last_device_count = count
+        self.last_device_count = key
         self.curve_active = False
 
         up = status.upper()
@@ -191,7 +201,24 @@ class ReceiverMixin:
             self.barcode, g(p, D100["job"]), g(p, D100["seq"]), prog,
         ]
         self.records.append(row)
+        self._publish_result(row, p, up)
 
+        try:
+            if self.csv_autosave.get():
+                if not getattr(self, "_csv_fh", None):
+                    self._open_csv()
+                self._csv_w.writerow(row)
+                self._csv_fh.flush()
+        except OSError as error:
+            self._close_csv()
+            self._scan_error(f"CSV logging failed: {error}")
+        try:
+            self._append_xml(row)
+        except OSError as error:
+            self._close_xml()
+            self._scan_error(f"XML logging failed: {error}")
+
+    def _publish_result(self, row, p, up):
         tag = ("okall" if "OKALL" in up else "ok" if up == "OK"
                else "ng" if "N" in up else "")
         self.tree.insert("", "end", values=row, tags=(tag,))
@@ -201,20 +228,10 @@ class ReceiverMixin:
         self._refresh_session_lbl()       # keep both counters in step
         # dashboard: newest result on top, last 8 kept
         self.recent.insert("", 0, tags=(tag,), values=(
-            f"{g(p, D100['h'])}:{g(p, D100['m'])}:{g(p, D100['s'])}", status,
-            f"{fnum(torque):.3f}", self.barcode or "–"))
+            f"{g(p, D100['h'])}:{g(p, D100['m'])}:{g(p, D100['s'])}", row[8],
+            f"{fnum(row[5]):.3f}", self.barcode or "–"))
         for old in self.recent.get_children()[8:]:
             self.recent.delete(old)
-
-        # FIX: switching Auto-save CSV on after connecting never opened a file,
-        # so nothing was saved until the next reconnect
-        if self.csv_autosave.get() and not getattr(self, "_csv_fh", None):
-            self._open_csv()
-        w = getattr(self, "_csv_w", None)
-        if w and self.csv_autosave.get():
-            w.writerow(row)
-            self._csv_fh.flush()
-        self._append_xml(row)
 
     # ---- DATA101 : live torque curve samples ---------------------------
     def _on_data101(self, p):
@@ -231,8 +248,9 @@ class ReceiverMixin:
         tool_sn = "" if tool_sn == "--" else tool_sn
         bc = req101_barcode(body or ",".join(p), p, tool_sn).rstrip("_").strip()
         if bc:
+            if bc != self.barcode or not self.xml_fh or self.xml_fh.closed:
+                self._open_xml(bc)
             self.barcode = bc
-            self._open_xml(bc)
             self._show_part(bc, "ACTIVE PART · FROM CONTROLLER")
             self.scan_state.configure(text=f"Part {bc} received from the controller",
                                       text_color=GOOD)
@@ -320,14 +338,15 @@ class ReceiverMixin:
         # the answer may be for the dashboard set point, for a form, or both
         num = int(fnum(g(payload, 1), -1))
         ui = self._pending_read
-        mine = bool(ui) and ui["rtype"] == rtype
+        mine = (bool(ui) and ui["rtype"] == rtype
+                and num == ui.get("requested_index", num))
         wait = self._sp_wait
-        auto = bool(wait) and rtype == wait[0] and (num == wait[1] or not mine)
+        auto = bool(wait) and (rtype, num) == wait
         if auto and rtype == "2":
             self._setpoint_program(payload)
         if rtype == "1" and self.active_step and (auto or num == self.active_step):
             self._setpoint_step(payload)
-        if not mine or (auto and num != int(fnum(ui["idx"].get(), -1))):
+        if not mine:
             return
         for label, pidx, kind, choices, spec, _lo, _hi in ui["map"]:
             if pidx >= len(payload):

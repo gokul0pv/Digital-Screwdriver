@@ -1,13 +1,14 @@
 """Application class (assembled from the page/logic mixins) and the entry point."""
 
-if __name__ == "__main__" and not __package__:
-    # started as a plain file (e.g. VS Code "Run Python File"): the relative
-    # imports below need the package, so start it through the package instead
-    import os
-    import runpy
-    import sys
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    runpy.run_module("kltcg_studio", run_name="__main__")
+if __name__ == "__main__":
+    if not __package__:
+        import sys
+        from pathlib import Path
+
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from kltcg_studio.launcher import main as launch
+
+    launch()
     raise SystemExit
 
 import customtkinter as ctk
@@ -74,7 +75,3 @@ def main():
         root.after(300, app.start_auto_connect)
     root.protocol("WM_DELETE_WINDOW", app.on_close)
     root.mainloop()
-
-
-if __name__ == "__main__":
-    main()

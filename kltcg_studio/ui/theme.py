@@ -4,6 +4,7 @@ import customtkinter as ctk
 import tkinter as tk
 import os
 import math
+from ..logic.feedback import BAD, GOOD, MUTED
 
 
 # ---------------------------------------------------------------------------
@@ -21,18 +22,15 @@ CARD_ALT = ("#F3F5FA", "#20232B")     # inset areas
 FIELD = ("#EEF1F7", "#242730")        # input fields
 BORDER = ("#E4E7EF", "#2A2D36")       # hairline separators
 TEXT = ("#111318", "#F2F3F7")
-MUTED = ("#525866", "#A6ABB8")
 FAINT = ("#636A79", "#8F95A5")     # still >= 4.5:1 on every surface
 
 ACCENT = ("#1F5FD9", "#7FA6FF")       # blue for text, icons and marks
 ACCENT_FILL = ("#2563EB", "#3366E0")  # blue button fill (white text)
 ACCENT_H = ("#1D4FC4", "#2A57C8")
 ACCENT_SOFT = ("#E6EEFF", "#1B2846")
-GOOD = ("#0A7139", "#4ADE80")         # text-safe green
 GOOD_H = ("#0B6E37", "#3CC46E")
 GOOD_MARK = "#22C55E"                 # marks / dots
 GOOD_SOFT = ("#E3F7EA", "#0F2A1C")
-BAD = ("#C21F2E", "#FF7A80")
 BAD_FILL = ("#D42A37", "#C8232F")     # red button fill (white text)
 BAD_H = ("#B01D29", "#A91D28")
 BAD_MARK = "#F43F5E"

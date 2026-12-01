@@ -1,7 +1,5 @@
 """Builds and sends write/read commands for controller settings."""
 
-from tkinter import messagebox
-from tkinter import filedialog
 import json
 from ..protocol.constants import CTRL_MAP, DIR_CHOICES, JS_HALF, JS_RETRACT_DIR, JS_SEQ_COUNT, OUTPUT_RS232, REC_FIRMWARE, TP_FORMULA_SLOTS, TP_REC_SLOT, TS_READ_EXTRA, TS_TORQUE_FIELDS
 from ..protocol.engine import ProtocolEngine
@@ -15,6 +13,23 @@ class CommandsMixin:
     # ==================================================================
     #  Parameter read / write actions
     # ==================================================================
+    def _confirm_write(self, title, text, send, **options):
+        from tkinter import messagebox
+
+        if messagebox.askyesno(title, text, **options):
+            send()
+
+    def _write_error(self, title, text):
+        from tkinter import messagebox
+
+        messagebox.showerror(title, text)
+
+    def _output_warning(self, output):
+        if output != OUTPUT_RS232:
+            return ("WARNING: Output Select is not RS232. The controller will "
+                    "stop talking on this cable after the write.\n\n")
+        return ""
+
     def _stamp(self):
         return pc_stamp()
 
@@ -76,11 +91,10 @@ class CommandsMixin:
         idx = fmt_field(ui["idx"].get() or "1", "int", 0)
         ui["idx"].set(idx)
         self._pending_read = ui
+        ui["requested_index"] = int(idx)
         self._send_simple("CMD124", ["1", ui["rtype"], idx, "1"])
         if ui["rtype"] == "2":   # program writes need the calibration formula
-            self._cancel("formula")
-            self._jobs["formula"] = self.root.after(300, lambda: self._send_simple(
-                "CMD124", ["1", "4", "0", "1"]))
+            self._send_later(300, "formula", "CMD124", ["1", "4", "0", "1"])
         self._cons(f"Read requested: {ui['title']} #{idx}", "info")
 
     def _check_limits(self, ui):
@@ -137,17 +151,16 @@ class CommandsMixin:
         ui["preview"].set(frame)
 
         if problems:
-            messagebox.showerror(
+            self._write_error(
                 "Write blocked",
                 "These values would make the controller reject the whole "
                 "frame, so nothing would change:\n\n" + "\n".join(problems))
             return
 
-        if messagebox.askyesno(
-                "Write to controller",
-                f"Send this to the REAL controller?\n\n{frame}\n\n"
-                "Every value above is shown exactly as it will be transmitted."):
-            self.engine.send_frame(frame, source="write")
+        self._confirm_write(
+            "Write to controller",
+            f"Send these parameters to the controller?\n\n{frame}",
+            lambda: self.engine.send_frame(frame, source="write"))
 
     def _js_payloads(self, job_var, seq_vars, retdir_var, force_var, rpm_var):
         """FIX: two CMD123 payloads (halves) with TP/TR pairs - see JS notes."""
@@ -177,28 +190,21 @@ class CommandsMixin:
         if err:
             problems.append(f"\u2022 Retract force: {err}")
         if problems:
-            messagebox.showerror("Write blocked", "\n".join(problems[:15]))
+            self._write_error("Write blocked", "\n".join(problems[:15]))
             return
-        frames = [ProtocolEngine.build("CMD123", self._stamp() + p)
-                  for p in self._js_payloads(job_var, seq_vars, retdir_var,
-                                             force_var, rpm_var)]
-        preview = frames[0] if len(frames[0]) < 260 else frames[0][:260] + " \u2026"
-        if messagebox.askyesno(
-                "Write Job Sequence",
-                f"Send this job-sequence write (2 frames, 1 s apart)?\n\n{preview}\n\n"
-                f"Reverse button direction will be set to "
-                f"{retdir_var.get()} (field {JS_RETRACT_DIR} = "
-                f"{DIR_CHOICES.get(retdir_var.get(),'0')})."):
-            self.engine.send_frame(frames[0], source="write")
+        first, second = self._js_payloads(job_var, seq_vars, retdir_var, force_var, rpm_var)
+        preview = ProtocolEngine.build("CMD123", self._stamp() + first)[:260]
 
-            def second_half():
-                # rebuild so the timestamp is current, like the vendor's timer
-                p = self._js_payloads(job_var, seq_vars, retdir_var,
-                                      force_var, rpm_var)[1]
-                self.engine.send_frame(
-                    ProtocolEngine.build("CMD123", self._stamp() + p),
-                    source="write")
-            self.root.after(1000, second_half)
+        def send():
+            if self.engine.send_frame(ProtocolEngine.build("CMD123", self._stamp() + first),
+                                      source="write"):
+                self._send_later(1000, "job_write", "CMD123", second, source="write")
+
+        self._confirm_write(
+            "Write Job Sequence",
+            f"Send both halves of job {first[1]}, one second apart?\n\n{preview}\n\n"
+            f"Reverse button direction: {retdir_var.get()} "
+            f"(field {JS_RETRACT_DIR} = {first[JS_RETRACT_DIR]}).", send)
 
     def _read_js(self):
         job = fmt_field(self.js_vars["job"].get() or "1", "int", 0)
@@ -245,19 +251,17 @@ class CommandsMixin:
             payload[pidx] = raw
         frame = ProtocolEngine.build("CMD103", self._stamp() + payload,
                                       trailing_comma=False)
-        warn = ""
-        if payload[7] != OUTPUT_RS232:
-            warn = ("WARNING: Output Select is not RS232. The controller will "
-                    "stop talking on this cable after the write.\n\n")
-        if messagebox.askyesno(
-                "Write controller settings",
-                f"{warn}Send this to the REAL controller?\n\n{frame}\n\n"
-                "Press Read first so untouched fields keep the controller's "
-                "own values.", icon="warning" if warn else "question"):
-            self.engine.send_frame(frame, source="write")
+        warn = self._output_warning(payload[7])
+        self._confirm_write(
+            "Write controller settings",
+            f"{warn}Send these settings to the controller?\n\n{frame}",
+            lambda: self.engine.send_frame(frame, source="write"),
+            icon="warning" if warn else "question")
 
     # ---- profiles (local JSON, unaffected by the read-back bug fixes) --
     def _save_profile(self, title, varmap):
+        from tkinter import filedialog, messagebox
+
         path = filedialog.asksaveasfilename(
             defaultextension=".json", filetypes=[("Profile", "*.json")],
             initialfile=title.replace(" ", "_") + ".json")
@@ -268,6 +272,8 @@ class CommandsMixin:
         messagebox.showinfo("Saved", f"Profile written to:\n{path}")
 
     def _load_profile(self, title, varmap):
+        from tkinter import filedialog, messagebox
+
         path = filedialog.askopenfilename(filetypes=[("Profile", "*.json")])
         if not path:
             return

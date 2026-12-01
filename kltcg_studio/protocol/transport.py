@@ -25,7 +25,7 @@ class Transport:
             raise RuntimeError("pyserial not installed. Run: pip install pyserial")
         # serial_for_url takes COM names and pyserial URLs (socket://...)
         self.ser = serial.serial_for_url(port, baudrate=baud, bytesize=8,
-                                         parity="N", stopbits=1, timeout=0.3)
+                                         parity="N", stopbits=1, timeout=0.3, write_timeout=0.5)
         self.kind = "serial"
 
     def open_tcp(self, host, port):
@@ -34,8 +34,11 @@ class Transport:
         self.kind = "tcp"
 
     def read(self):
-        if self.kind == "serial" and self.ser:
-            return self.ser.read(4096)
+        port = self.ser
+        if self.kind == "serial" and port:
+            # Return the bytes already buffered, or wait for the first byte.
+            # Waiting for 4096 bytes held up small controller replies.
+            return port.read(min(4096, port.in_waiting or 1))
         if self.kind == "tcp" and self.sock:
             try:
                 data = self.sock.recv(4096)
@@ -52,6 +55,8 @@ class Transport:
                 self.ser.write(data)
             elif self.kind == "tcp" and self.sock:
                 self.sock.sendall(data)
+            else:
+                raise ConnectionError("controller transport is closed")
 
     def close(self):
         with self.lock:
@@ -62,7 +67,10 @@ class Transport:
                 pass
             try:
                 if self.sock:
-                    self.sock.close()
+                    try:
+                        self.sock.shutdown(socket.SHUT_RDWR)
+                    finally:
+                        self.sock.close()
             except Exception:
                 pass
         self.ser = self.sock = None

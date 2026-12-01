@@ -1,18 +1,18 @@
 """Saving results: CSV auto-save, XML per barcode, exports."""
 
-from tkinter import messagebox
-from tkinter import filedialog
 import csv
 import os
 from datetime import datetime
 from .. import config
-from ..ui.theme import BAD, GOOD
+from .feedback import BAD, GOOD
 
 
 class RecordingMixin:
     """Saving results: CSV auto-save, XML per barcode, exports."""
 
     def _browse_xml(self):
+        from tkinter import filedialog
+
         d = filedialog.askdirectory(title="Select XML folder",
                                      initialdir=self.cfg.get("xml_dir") or ".")
         if d:
@@ -21,8 +21,8 @@ class RecordingMixin:
     def _open_xml(self, barcode):
         """Close any current file and start a fresh one for this barcode."""
         self._close_xml()
+        self.xml_file_path = ""
         if not self.cfg.get("xml_enabled", True):
-            self.xml_file_path = ""
             return
         folder = self.cfg.get("xml_dir") or os.path.join(config.DATA_DIR, "XMLFiles")
         try:
@@ -31,10 +31,10 @@ class RecordingMixin:
             self._scan_error(f"Cannot create folder: {exc}")
             return
         safe = "".join(ch for ch in barcode if ch.isalnum() or ch in "-_") or "SESSION"
-        self.xml_file_path = os.path.join(
-            folder, f"{safe}_{datetime.now():%Y%m%d_%H%M%S}.xml")
+        name = f"{safe}_{datetime.now():%Y%m%d_%H%M%S_%f}"
+        self.xml_file_path = os.path.join(folder, f"{name}.xml")
         try:
-            self.xml_fh = open(self.xml_file_path, "w", encoding="utf-8")
+            self.xml_fh = open(self.xml_file_path, "x", encoding="utf-8")
         except OSError as exc:
             self.xml_fh = None
             self.xml_file_path = ""
@@ -90,7 +90,7 @@ class RecordingMixin:
     def _open_csv(self):
         logs = os.path.join(config.DATA_DIR, "logs")
         os.makedirs(logs, exist_ok=True)
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         self.csv_path = os.path.join(logs, f"kltcg_data_{ts}.csv")
         self._csv_fh = open(self.csv_path, "w", newline="", encoding="utf-8")
         self._csv_w = csv.writer(self._csv_fh)
@@ -100,10 +100,15 @@ class RecordingMixin:
     def _close_csv(self):
         fh = getattr(self, "_csv_fh", None)
         if fh:
-            fh.close()
+            try:
+                fh.close()
+            except OSError:
+                pass
         self._csv_fh = None
 
     def _export_csv(self):
+        from tkinter import filedialog, messagebox
+
         if not self.records:
             messagebox.showinfo("Nothing to export", "No records captured yet.")
             return
@@ -112,13 +117,18 @@ class RecordingMixin:
             initialfile=f"kltcg_{datetime.now():%Y%m%d_%H%M%S}.csv")
         if not path:
             return
+        self._save_csv(path)
+        messagebox.showinfo("Exported", path)
+
+    def _save_csv(self, path):
         with open(path, "w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
             w.writerow(self.COLUMNS)
             w.writerows(self.records)
-        messagebox.showinfo("Exported", path)
 
     def _export_xml(self):
+        from tkinter import filedialog, messagebox
+
         if not self.records:
             messagebox.showinfo("Nothing to export", "No records captured yet.")
             return
@@ -128,17 +138,16 @@ class RecordingMixin:
         if not path:
             return
 
-        def esc(s):
-            return (str(s).replace("&", "&amp;").replace("<", "&lt;")
-                    .replace(">", "&gt;").replace('"', "&quot;"))
+        self._save_xml(path)
+        messagebox.showinfo("Exported", path)
 
+    def _save_xml(self, path):
         keys = [c.replace(" ", "_").replace("/", "_") for c in self.COLUMNS]
         with open(path, "w", encoding="utf-8") as f:
             f.write('<?xml version="1.0" encoding="UTF-8"?>\n<LogEntries>\n')
             for row in self.records:
                 f.write("  <LogEntry>\n")
                 for k, val in zip(keys, row):
-                    f.write(f"    <{k}>{esc(val)}</{k}>\n")
+                    f.write(f"    <{k}>{self._xesc(val)}</{k}>\n")
                 f.write("  </LogEntry>\n")
             f.write("</LogEntries>\n")
-        messagebox.showinfo("Exported", path)
