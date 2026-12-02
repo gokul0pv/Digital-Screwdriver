@@ -10,6 +10,25 @@ using the controller's small front panel.
 
 The Windows app uses native WinUI 3 controls, Desktop Acrylic and the existing KL-TCG protocol engine.
 
+## KL-TCG Studio 2.0
+
+2.0 (in [`v2/`](v2/README.md)) is one `KltcgStudio.exe` of about 1.5 MB: the controller service rewritten in
+Rust and a new control-room interface. Build, setup and details: [v2/README.md](v2/README.md).
+
+![Live screen: the screwdriver turns while the controller tightens](v2/docs/concepts/real-app.gif)
+
+| Live, dark | Live, light |
+|---|---|
+| ![Live dark](v2/docs/screenshots/live-dark.png) | ![Live light](v2/docs/screenshots/live-light.png) |
+| **Results** | **Torque** |
+| ![Results](v2/docs/screenshots/log.png) | ![Torque](v2/docs/screenshots/torque.png) |
+| **Controller** | **Link** |
+| ![Controller](v2/docs/screenshots/engineering.png) | ![Link](v2/docs/screenshots/connection.png) |
+| **Frames** | **Settings** |
+| ![Frames](v2/docs/screenshots/console.png) | ![Settings](v2/docs/screenshots/preferences.png) |
+
+The sections below describe the 1.x app (WinUI and classic interfaces).
+
 ## Features
 
 - **Operator dashboard** - big OK / NG / OK ALL result card, counters, the **set torque** and **torque unit** the
