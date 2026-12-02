@@ -13,6 +13,22 @@ shipped as one `KltcgStudio.exe` (about 1.5 MB). It needs no Python and no .NET.
 2.0 renders through the Microsoft Edge WebView2 runtime, which is part of Windows 10/11. That
 engine is where the extra RAM goes. The interface was chosen with that known.
 
+## Screenshots
+
+![Live screen: the screwdriver turns while the controller tightens](docs/concepts/real-app.gif)
+
+| Live, dark | Live, light |
+|---|---|
+| ![Live dark](docs/screenshots/live-dark.png) | ![Live light](docs/screenshots/live-light.png) |
+| **Results** | **Torque** |
+| ![Results](docs/screenshots/log.png) | ![Torque](docs/screenshots/torque.png) |
+| **Controller** | **Link** |
+| ![Controller](docs/screenshots/engineering.png) | ![Link](docs/screenshots/connection.png) |
+| **Frames** | **Settings** |
+| ![Frames](docs/screenshots/console.png) | ![Settings](docs/screenshots/preferences.png) |
+
+Taken at 1380×900 from the built-in demo controller (`ui\dist\index.html`).
+
 ## What is the same
 
 - The JSON contract between window and service is the 1.x `kltcg_studio.desktop` contract. The
