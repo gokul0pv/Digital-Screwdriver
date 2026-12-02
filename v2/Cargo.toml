@@ -1,0 +1,27 @@
+[package]
+name = "kltcg-studio"
+version = "2.0.0"
+edition = "2021"
+description = "KL-TCG Studio 2.0: Rust controller service with a WebView2 interface"
+license = "MIT"
+
+[[bin]]
+name = "KltcgStudio"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+getrandom = "0.2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+serialport = { version = "4", default-features = false }
+tao = "0.30"
+wry = "0.47"
+rfd = "0.15"
+raw-window-handle = "0.6"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

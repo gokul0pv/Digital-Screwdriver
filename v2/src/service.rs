@@ -1,0 +1,2526 @@
+//! The controller service: one thread owns all station state and talks to the window with
+//! JSON events (the same contract as KL-TCG Studio 1.x `kltcg_studio.desktop`).
+
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Map, Value};
+
+use crate::config;
+use crate::engine::{candidate_ports, reason, Engine, EngineEvent};
+use crate::protocol::*;
+use crate::record::{self, CsvLog, PartXml, COLUMNS};
+
+pub const SERIAL: &str = "Serial (RS-232)";
+pub const LAN: &str = "Ethernet (TCP)";
+const CONNECTION_KEYS: [&str; 6] = ["conn_mode", "conn_port", "conn_baud", "conn_host", "conn_tcpport", "auto_connect"];
+const PREFERENCES: [&str; 13] = ["barcode_len", "barcode_prefix", "barcode_enforce", "barcode_upper",
+    "xml_dir", "xml_enabled", "xml_unassigned", "csv_autosave", "theme", "window_blur",
+    "ui_motion", "ui_scale", "ui_margin"];
+const DEVICE_FIELDS: [&str; 16] = ["Device Time", "Device SN", "Tool SN", "Device ID", "Device Type",
+    "Operation Mode", "Tool Connected", "Tool Enabled", "Firmware", "Tool Firmware",
+    "Tool Stop Status", "Screw Count", "Job", "Sequence", "Program Unit", "Torque Unit"];
+const STEP_NO: usize = 1;
+const STEP_RPM: usize = 3;
+const STEP_TORQUE: usize = 7;
+const STEP_HI: usize = 12;
+const STEP_LO: usize = 13;
+const WIRE_MIN: f64 = 0.01;
+const WIRE_MAX: f64 = 499.99;
+const CURVE_MAX: usize = 800;
+
+pub type Outbox = Box<dyn FnMut(Value) + Send>;
+
+pub enum Inbox {
+    Request(Value),
+    Invalid(String),
+    Opened(Box<Opened>),
+    Stop,
+}
+
+pub struct Opened {
+    generation: u64,
+    engine: Option<Engine>,
+    endpoint: String,
+    initial: Vec<EngineEvent>,
+    error: String,
+    retry: bool,
+}
+
+#[derive(Clone)]
+enum Timer {
+    Connect,
+    SendLater { key: &'static str, engine: u64, session: u64, cmd: &'static str, extra: Vec<String>,
+                tc: bool, source: &'static str },
+}
+
+enum Action {
+    Frame { frame: String, source: &'static str },
+    JobWrite { first: Vec<String>, second: Vec<String> },
+    OpWrite { prog: i64, step: i64, new_unit: bool, settings: Vec<String>, payload: Vec<String>, tc: bool },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Step,
+    Program,
+}
+
+struct ParamForm {
+    key: &'static str,
+    title: &'static str,
+    map: &'static [Param],
+    template: &'static [&'static str],
+    rtype: &'static str,
+    wcmd: &'static str,
+    readback: Option<Vec<String>>,
+    read_safe: (usize, usize),
+    requested_index: Option<i64>,
+}
+
+#[derive(Clone)]
+struct Setpoint {
+    prog: i64,
+    step: i64,
+    rpm: String,
+    torque: String,
+    hi: String,
+    lo: String,
+    readback: Vec<String>,
+}
+
+fn s(v: &str) -> Value {
+    Value::String(v.to_string())
+}
+
+fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|x| x.to_string()).collect()
+}
+
+/// Python int() on text: whitespace, a sign and digits (underscores between digits).
+pub fn py_int(v: &str) -> Option<i64> {
+    let t = v.trim();
+    let digits = t.strip_prefix(['+', '-']).unwrap_or(t);
+    if digits.is_empty() || digits.starts_with('_') || digits.ends_with('_') || digits.contains("__")
+        || !digits.bytes().all(|b| b.is_ascii_digit() || b == b'_') {
+        return None;
+    }
+    t.replace('_', "").parse().ok()
+}
+
+fn tag(field: &Param) -> String {
+    field.label.to_string()
+}
+
+pub struct Studio {
+    out: Outbox,
+    cfg: Map<String, Value>,
+    cfg_path: PathBuf,
+    data_dir: PathBuf,
+    log_dir: PathBuf,
+    inbox: Receiver<Inbox>,
+    inbox_tx: Sender<Inbox>,
+    timers: BinaryHeap<Reverse<(Instant, u64)>>,
+    timer_actions: HashMap<u64, Timer>,
+    cancelled: HashSet<u64>,
+    jobs: HashMap<&'static str, u64>,
+    counter: u64,
+    link_id: u64,
+    opening: bool,
+    link_cancel: Arc<AtomicBool>,
+    engine: Engine,
+    link_prefs: Map<String, Value>,
+    last_serial_port: String,
+    confirmation: Option<(u64, u64, String, Action)>,
+    role: String,
+    records: Vec<Vec<Value>>,
+    counts: [u64; 3],
+    last_device_count: Option<(String, String, String)>,
+    barcode: String,
+    curve: VecDeque<[f64; 2]>,
+    curve_active: bool,
+    curve_dirty: bool,
+    xml: Option<PartXml>,
+    xml_file_path: String,
+    csv_autosave: bool,
+    csv: Option<CsvLog>,
+    last_message_at: Option<Instant>,
+    ack_none: bool,
+    pause: bool,
+    hide_hb: bool,
+    state: Map<String, Value>,
+    dirty: Map<String, Value>,
+    frames: Vec<String>,
+    headers: Map<String, Value>,
+    forms: Map<String, Value>,
+    // controller knowledge
+    pending_read: Option<Form>,
+    sp_wait: Option<(&'static str, i64)>,
+    sp_asked: Option<Instant>,
+    formula: Option<[String; 3]>,
+    tool_limits: Option<[f64; 4]>,
+    dev_fw: f64,
+    tool_name: String,
+    ctrl_unit: Option<&'static str>,
+    controller_output: Option<String>,
+    shown_unit: String,
+    op_shown_unit: String,
+    ctrl_loaded: bool,
+    op_loading: bool,
+    op_loaded: bool,
+    active_prog: Option<i64>,
+    active_step: Option<i64>,
+    setpoint: Option<Setpoint>,
+    read_job: Option<i64>,
+    job_loaded: BTreeSet<u8>,
+    ts: ParamForm,
+    tp: ParamForm,
+}
+
+impl Studio {
+    pub fn new(out: Outbox, overrides: Map<String, Value>, cfg_path: PathBuf, data_dir: PathBuf) -> Studio {
+        let cfg = config::load_config(&cfg_path, &data_dir);
+        let (inbox_tx, inbox) = mpsc::channel();
+        let log_dir = data_dir.join("logs");
+        let defaults = json!({"conn_mode": SERIAL, "conn_port": "", "conn_baud": "115200",
+                              "conn_host": "", "conn_tcpport": "", "auto_connect": true});
+        let mut link_prefs = Map::new();
+        for key in CONNECTION_KEYS {
+            link_prefs.insert(key.into(), cfg.get(key).cloned().unwrap_or_else(|| defaults[key].clone()));
+        }
+        for (k, v) in overrides {
+            link_prefs.insert(k, v);
+        }
+        let mut st = Studio {
+            out,
+            last_serial_port: config::text(&cfg, "last_serial_port"),
+            csv_autosave: config::flag(&cfg, "csv_autosave", true),
+            cfg,
+            cfg_path,
+            engine: Engine::new(&log_dir),
+            data_dir,
+            log_dir,
+            inbox,
+            inbox_tx,
+            timers: BinaryHeap::new(),
+            timer_actions: HashMap::new(),
+            cancelled: HashSet::new(),
+            jobs: HashMap::new(),
+            counter: 0,
+            link_id: 0,
+            opening: false,
+            link_cancel: Arc::new(AtomicBool::new(false)),
+            link_prefs,
+            confirmation: None,
+            role: String::new(),
+            records: Vec::new(),
+            counts: [0; 3],
+            last_device_count: None,
+            barcode: String::new(),
+            curve: VecDeque::new(),
+            curve_active: false,
+            curve_dirty: false,
+            xml: None,
+            xml_file_path: String::new(),
+            csv: None,
+            last_message_at: None,
+            ack_none: false,
+            pause: false,
+            hide_hb: true,
+            state: Map::new(),
+            dirty: Map::new(),
+            frames: Vec::new(),
+            headers: Map::new(),
+            forms: Map::new(),
+            pending_read: None,
+            sp_wait: None,
+            sp_asked: None,
+            formula: None,
+            tool_limits: None,
+            dev_fw: 0.0,
+            tool_name: String::new(),
+            ctrl_unit: None,
+            controller_output: None,
+            shown_unit: WIRE_UNIT.into(),
+            op_shown_unit: WIRE_UNIT.into(),
+            ctrl_loaded: false,
+            op_loading: false,
+            op_loaded: false,
+            active_prog: None,
+            active_step: None,
+            setpoint: None,
+            read_job: None,
+            job_loaded: BTreeSet::new(),
+            ts: ParamForm { key: "step", title: "Tightening step", map: TS_MAP, template: TS_TEMPLATE,
+                            rtype: "1", wcmd: "CMD121", readback: None, read_safe: (1, 13), requested_index: None },
+            tp: ParamForm { key: "program", title: "Program", map: TP_MAP, template: TP_TEMPLATE,
+                            rtype: "2", wcmd: "CMD122", readback: None, read_safe: (1, 12), requested_index: None },
+        };
+        st.build_forms();
+        st.reset_controller();
+        st.refresh_counts();
+        st.update("csv_autosave", Value::Bool(st.csv_autosave));
+        st.refresh_barcode_rule();
+        st
+    }
+
+    pub fn sender(&self) -> Sender<Inbox> {
+        self.inbox_tx.clone()
+    }
+
+    // ---- state and fields ------------------------------------------------
+    fn update(&mut self, key: &str, value: Value) {
+        if self.state.get(key) != Some(&value) {
+            self.state.insert(key.to_string(), value.clone());
+            self.dirty.insert(key.to_string(), value);
+        }
+    }
+
+    fn get(&self, key: &str) -> String {
+        self.state.get(key).map(config::value_text).unwrap_or_default()
+    }
+
+    fn set(&mut self, key: &str, value: &str) {
+        self.update(key, s(value));
+    }
+
+    /// Value.set(value, detail): "value  ·  detail"
+    fn set_detail(&mut self, key: &str, value: &str, detail: &str) {
+        let v = if value.is_empty() { detail.to_string() } else { format!("{}  ·  {}", value, detail) };
+        self.set(key, &v);
+    }
+
+    fn add_field(&mut self, form: &str, label: &str, value: &str, choices: &[&str]) {
+        let entry = json!({"label": label, "value": value, "choices": choices});
+        match self.forms.get_mut(form) {
+            Some(Value::Array(list)) => list.push(entry),
+            _ => {
+                self.forms.insert(form.to_string(), Value::Array(vec![entry]));
+            }
+        }
+        self.set(&format!("{}/{}", form, label), value);
+    }
+
+    fn fields_for(&mut self, form: &str, map: &[Param], template: &[&str]) {
+        for f in map {
+            let mut value = template[f.index].to_string();
+            let names: Vec<&str> = f.choices.iter().map(|(n, _)| *n).collect();
+            if f.kind == Kind::Choice {
+                value = f.choices.iter().find(|(_, c)| *c == value).map(|(n, _)| n.to_string())
+                    .unwrap_or_else(|| names[0].to_string());
+            }
+            self.add_field(form, f.label, &value, &names);
+        }
+    }
+
+    fn build_forms(&mut self) {
+        let units: Vec<&str> = SETTING_UNITS.iter().map(|(_, u)| *u).collect();
+        self.add_field("torque", "Unit", WIRE_UNIT, &units);
+        for name in ["Set Torque", "HI Torque", "LO Torque", "RPM"] {
+            self.add_field("torque", name, "", &[]);
+        }
+        for name in DEVICE_FIELDS {
+            self.set(&format!("device/{}", name), "—");
+        }
+        self.fields_for("controller", CTRL_MAP, CTRL_TEMPLATE);
+        for (i, val) in CTRL_TEMPLATE.iter().enumerate() {
+            self.add_field("controller", &slot_label(i), val, &[]);
+        }
+        for form in [Form::Step, Form::Program] {
+            let (key, map, template) = {
+                let f = self.form(form);
+                (f.key, f.map, f.template)
+            };
+            self.add_field(key, "Read index", "1", &[]);
+            self.fields_for(key, map, template);
+            self.set(&format!("{}/note", key), "");
+        }
+        let dirs: Vec<&str> = DIR_CHOICES.iter().map(|(n, _)| *n).collect();
+        self.add_field("job", "Job number", "1", &[]);
+        self.add_field("job", "Retract direction", DIR_CHOICES[DIR_CHOICES.len() - 1].0, &dirs);
+        self.add_field("job", "Retract force (0–9)", "5", &[]);
+        self.add_field("job", "Retract RPM", "500", &[]);
+        for i in 1..=JS_SEQ_COUNT {
+            self.add_field("job", &format!("Seq {:02} · Program", i), "0", &[]);
+            self.add_field("job", &format!("Seq {:02} · Repeat", i), "0", &[]);
+        }
+        for key in ["unit", "setpoint", "torque", "time", "thread", "program", "device_id", "jobseq",
+                    "screw", "torque/unit_note", "torque/target", "torque/note", "controller/note",
+                    "job/note", "tool_limits", "scan_note", "step/unit_note"] {
+            self.set(key, "");
+        }
+    }
+
+    fn form(&self, form: Form) -> &ParamForm {
+        match form {
+            Form::Step => &self.ts,
+            Form::Program => &self.tp,
+        }
+    }
+
+    fn form_mut(&mut self, form: Form) -> &mut ParamForm {
+        match form {
+            Form::Step => &mut self.ts,
+            Form::Program => &mut self.tp,
+        }
+    }
+
+    fn reset_controller(&mut self) {
+        self.pending_read = None;
+        self.sp_wait = None;
+        self.formula = None;
+        self.tool_limits = None;
+        self.dev_fw = 0.0;
+        self.tool_name.clear();
+        self.ctrl_unit = None;
+        self.controller_output = None;
+        self.shown_unit = WIRE_UNIT.into();
+        self.op_shown_unit = WIRE_UNIT.into();
+        self.ctrl_loaded = false;
+        self.op_loading = false;
+        self.op_loaded = false;
+        self.active_prog = None;
+        self.active_step = None;
+        self.setpoint = None;
+        self.read_job = None;
+        self.ts.readback = None;
+        self.tp.readback = None;
+        self.job_loaded.clear();
+        for key in ["setpoint", "unit", "program", "device_id", "jobseq", "tool_limits", "torque/target",
+                    "torque/note", "controller/note", "step/note", "program/note", "job/note", "step/unit_note"] {
+            self.set(key, "");
+        }
+        for name in DEVICE_FIELDS {
+            self.set(&format!("device/{}", name), "—");
+        }
+    }
+
+    fn emit(&mut self, event: &str, data: Value) {
+        let mut obj = Map::new();
+        obj.insert("event".into(), s(event));
+        if let Value::Object(fields) = data {
+            obj.extend(fields);
+        }
+        (self.out)(Value::Object(obj));
+    }
+
+    fn notice(&mut self, title: &str, text: &str, level: &str) {
+        self.emit("notice", json!({"title": title, "text": text, "level": level}));
+    }
+
+    fn write_error(&mut self, title: &str, text: &str) {
+        self.notice(title, text, "error");
+    }
+
+    fn cons(&mut self, text: &str) {
+        let line = format!("{}  {}", chrono::Local::now().format("%H:%M:%S"), text);
+        self.frames.push(line);
+    }
+
+    fn link(&mut self, status: &str, text: &str) {
+        self.update("link", json!({"status": status, "text": text}));
+        self.cons(text);
+    }
+
+    // ---- timers ----------------------------------------------------------
+    fn next_id(&mut self) -> u64 {
+        self.counter += 1;
+        self.counter
+    }
+
+    fn after(&mut self, ms: u64, timer: Timer) -> u64 {
+        let key = self.next_id();
+        self.timers.push(Reverse((Instant::now() + Duration::from_millis(ms), key)));
+        self.timer_actions.insert(key, timer);
+        key
+    }
+
+    fn cancel(&mut self, name: &str) {
+        if let Some(key) = self.jobs.remove(name) {
+            self.cancelled.insert(key);
+        }
+    }
+
+    fn clear_timers(&mut self) {
+        self.timers.clear();
+        self.timer_actions.clear();
+        self.cancelled.clear();
+        self.jobs.clear();
+    }
+
+    /// Space commands out and keep each command on its original link.
+    fn send_later(&mut self, ms: u64, key: &'static str, cmd: &'static str, extra: Vec<String>, tc: bool,
+                  source: &'static str) {
+        self.cancel(key);
+        let timer = Timer::SendLater { key, engine: self.engine.id, session: self.engine.session_id, cmd,
+                                       extra, tc, source };
+        let id = self.after(ms, timer);
+        self.jobs.insert(key, id);
+    }
+
+    fn run_timer(&mut self, timer: Timer) {
+        match timer {
+            Timer::Connect => self.connect(),
+            Timer::SendLater { key, engine, session, cmd, extra, tc, source } => {
+                self.jobs.remove(key);
+                if engine == self.engine.id && self.engine.is_open() && session == self.engine.session_id {
+                    let mut fields = pc_stamp();
+                    fields.extend(extra);
+                    self.engine.send_frame(&build(cmd, &fields, tc), source);
+                }
+            }
+        }
+    }
+
+    fn send_simple(&mut self, cmd: &str, extra: &[&str], tc: bool) {
+        self.engine.send_frame(&build(cmd, &stamped(extra), tc), "query");
+    }
+
+    // ---- start / connect -------------------------------------------------
+    pub fn start(&mut self) {
+        let mut units = Map::new();
+        for (_, unit) in SETTING_UNITS {
+            units.insert(unit.into(), json!({"to_wire": to_wire(1.0, unit), "from_wire": from_wire(1.0, unit),
+                                             "decimals": decimals(unit)}));
+        }
+        let mut prefs = Map::new();
+        for key in PREFERENCES {
+            let default = match key {
+                "csv_autosave" | "window_blur" | "ui_motion" => Value::Bool(true),
+                "ui_scale" => s("auto"),
+                "ui_margin" => s("0"),
+                _ => s("system"),
+            };
+            prefs.insert(key.into(), self.cfg.get(key).cloned().unwrap_or(default));
+        }
+        let data = json!({"connection": self.link_prefs, "forms": self.forms, "units": units,
+                          "preferences": prefs, "version": env!("CARGO_PKG_VERSION"),
+                          "columns": COLUMNS});
+        self.emit("init", data);
+        if config::flag(&self.link_prefs, "auto_connect", true) {
+            self.connect();
+        } else {
+            self.link("off", "Disconnected");
+        }
+    }
+
+    fn lan(&self) -> bool {
+        config::text(&self.link_prefs, "conn_mode") == LAN
+    }
+
+    pub fn disconnect(&mut self) {
+        self.link_id += 1;
+        self.link_cancel.store(true, Ordering::SeqCst);
+        self.confirmation = None;
+        self.last_message_at = None;
+        self.clear_timers();
+        self.engine.disconnect();
+        self.csv = None;
+        while self.engine.try_event().is_some() {}
+        self.reset_controller();
+        self.link("off", "Disconnected");
+    }
+
+    fn connect(&mut self) {
+        if self.opening || self.engine.running() {
+            return;
+        }
+        let settings = self.link_prefs.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.link_cancel = Arc::clone(&cancel);
+        let generation = self.link_id;
+        self.opening = true;
+        let text = if self.lan() { "Connecting to LAN…" } else { "Looking for the RS-232 controller…" };
+        self.link("searching", text);
+        let tx = self.inbox_tx.clone();
+        let log_dir = self.log_dir.clone();
+        let last_port = self.last_serial_port.clone();
+        let spawned = thread::Builder::new().name("kltcg-open".into()).spawn(move || {
+            let opened = open_controller(&settings, &cancel, &log_dir, &last_port, generation);
+            let _ = tx.send(Inbox::Opened(Box::new(opened)));
+        });
+        if let Err(error) = spawned {
+            self.opening = false;
+            self.link("error", &format!("Could not start the connection · {}", error));
+        }
+    }
+
+    fn on_opened(&mut self, opened: Opened) {
+        let Opened { generation, engine, endpoint, initial, error, retry } = opened;
+        self.opening = false;
+        if generation != self.link_id {
+            if let Some(mut engine) = engine {
+                engine.disconnect();
+            }
+            if self.state.get("link").and_then(|l| l.get("status")).and_then(Value::as_str) == Some("searching") {
+                self.connect();
+            }
+            return;
+        }
+        if let Some(mut engine) = engine {
+            if engine.running() {
+                engine.set_ack(!self.ack_none);
+                let mut old = std::mem::replace(&mut self.engine, engine);
+                old.disconnect();
+                if !self.lan() {
+                    self.last_serial_port = endpoint.clone();
+                    if config::text(&self.link_prefs, "conn_port").is_empty()
+                        && config::text(&self.cfg, "last_serial_port") != endpoint {
+                        let mut change = Map::new();
+                        change.insert("last_serial_port".into(), s(&endpoint));
+                        if let Err(e) = self.save_preferences(change) {
+                            self.cons(&format!("Could not remember serial port: {}", e));
+                        }
+                    }
+                }
+                self.last_message_at = Some(Instant::now());
+                self.link("online", &format!("Connected · {}", endpoint));
+                for item in initial {
+                    self.on_engine_event(item);
+                }
+                self.send_later(650, "tool_limits", "CMD116", strings(&["1", "1"]), false, "query");
+                if self.ctrl_unit.is_none() && self.active_prog.is_none() {
+                    self.send_later(350, "load_settings", "CMD108", strings(&["1", "1"]), false, "query");
+                }
+                return;
+            }
+            engine.disconnect();
+        }
+        let text = if error.is_empty() { "Controller disconnected.".to_string() } else { error };
+        self.link("error", &text);
+        if config::flag(&self.link_prefs, "auto_connect", true) && retry {
+            self.after(3000, Timer::Connect);
+        }
+    }
+
+    fn on_engine_event(&mut self, item: EngineEvent) {
+        match item {
+            EngineEvent::Rx { body, hdr, truncated } => {
+                if !truncated {
+                    self.last_message_at = Some(Instant::now());
+                    let n = self.headers.get(&hdr).and_then(Value::as_u64).unwrap_or(0) + 1;
+                    self.headers.insert(hdr.clone(), json!(n));
+                }
+                self.on_rx(&body, &hdr, truncated);
+                if !truncated && matches!(hdr.as_str(), "ANS103" | "ANS121" | "ANS122" | "ANS123") {
+                    self.set("write_status", &format!("{} acknowledged", hdr));
+                    if hdr == "ANS121" && self.op_loaded {
+                        self.op_loading = true;
+                        self.set("torque/note", "Step acknowledged. Reading settings back…");
+                    }
+                    self.notice("Controller acknowledged", &hdr, "success");
+                }
+            }
+            EngineEvent::Tx { frame, source } => {
+                if !self.pause && !(self.hide_hb && source == "auto-ack") {
+                    self.cons(&format!("TX [{}] {}", source, frame));
+                }
+            }
+            EngineEvent::Err(text) => {
+                self.cons(&text);
+                self.notice("Controller service", &text, "error");
+            }
+            EngineEvent::Lost(why) => {
+                self.disconnect();
+                self.link("error", &format!("Connection lost · {}", why));
+                if config::flag(&self.link_prefs, "auto_connect", true) {
+                    self.after(2000, Timer::Connect);
+                }
+            }
+        }
+    }
+
+    // ---- frame handling (receiver) ------------------------------------------
+    fn result_key(parts: &[String]) -> (String, String, String) {
+        (clean_sn(g(parts, d100::DEVSN)), g(parts, d100::DEVID).to_string(), g(parts, d100::COUNT).to_string())
+    }
+
+    fn on_rx(&mut self, body: &str, hdr: &str, truncated: bool) {
+        let parts: Vec<String> = body.split(',').map(String::from).collect();
+        if !self.pause {
+            let hb = hdr == "REQ100"
+                || (hdr == "DATA100" && Some(Self::result_key(&parts)) == self.last_device_count);
+            if !(self.hide_hb && hb) {
+                let suffix = if truncated { "   <TRUNCATED FRAME>" } else { "" };
+                self.cons(&format!("RX {{{}}}{}", body, suffix));
+            }
+        }
+        if truncated {
+            return;
+        }
+        let minimum = match hdr {
+            "REQ100" => 25,
+            "DATA100" => 26,
+            "DATA101" => 3,
+            _ => 1,
+        };
+        if parts.len() < minimum {
+            return;
+        }
+        match hdr {
+            "REQ100" => self.on_req100(&parts),
+            "DATA100" => self.on_data100(&parts),
+            "DATA101" => self.on_data101(&parts),
+            "REQ101" => self.on_req101(&parts, body),
+            "ANS151" => self.on_ans151(&parts),
+            "ANS124" => {
+                let payload = parts.get(9..).map(<[String]>::to_vec).unwrap_or_default();
+                self.apply_readback(payload);
+            }
+            "ANS116" => self.on_ans116(&parts),
+            "ANS108" => self.on_ans108(&parts),
+            _ if hdr.starts_with("ANS") => {
+                self.cons(&format!("{} acknowledged", hdr));
+                self.after_write_ack(hdr);
+            }
+            _ => {}
+        }
+    }
+
+    fn dev(&mut self, name: &str, value: &str) {
+        self.set(&format!("device/{}", name), value);
+    }
+
+    fn or_dash(v: &str) -> &str {
+        if v.is_empty() { "--" } else { v }
+    }
+
+    fn on_req100(&mut self, p: &[String]) {
+        use r100::*;
+        let time = format!("{}/{}/{} {}:{}:{}", g(p, Y), g(p, M), g(p, D), g(p, H), g(p, MI), g(p, S));
+        self.dev("Device Time", &time);
+        self.dev("Device SN", Self::or_dash(&clean_sn(g(p, DEVSN))));
+        self.dev("Tool SN", Self::or_dash(&clean_sn(g(p, TOOLSN))));
+        self.dev("Device ID", Self::or_dash(g(p, DEVID)));
+        let op = operation_mode(g(p, OPMODE)).unwrap_or(g(p, OPMODE)).to_string();
+        self.dev("Operation Mode", Self::or_dash(&op));
+        // a tool serial number in the heartbeat means a tool is attached
+        let connected = if clean_sn(g(p, TOOLSN)).is_empty() { "No" } else { "Yes" };
+        self.dev("Tool Connected", connected);
+        self.dev("Tool Enabled", if g(p, TOOLEN) == "1" { "Enabled" } else { "Disabled" });
+        let stop = tool_stop(g(p, TOOLSTOP)).unwrap_or(g(p, TOOLSTOP)).to_string();
+        self.dev("Tool Stop Status", Self::or_dash(&stop));
+        self.dev("Job", Self::or_dash(g(p, JOB)));
+        self.dev("Sequence", Self::or_dash(g(p, SEQ)));
+        self.dev("Program Unit", Self::or_dash(g(p, PROGUNIT)));
+        self.note_program(g(p, PROGUNIT));
+        let fw = g(p, DEVVER);
+        if !fw.is_empty() {
+            self.dev("Firmware", fw);
+            self.dev_fw = fnum(fw, 0.0);
+        }
+        if !g(p, TOOLVER).is_empty() {
+            self.dev("Tool Firmware", g(p, TOOLVER));
+        }
+        self.set("device_id", g(p, DEVID));
+        self.set("jobseq", &format!("{} / {}", g(p, JOB), g(p, SEQ)));
+    }
+
+    fn on_data100(&mut self, p: &[String]) {
+        use d100::*;
+        let count = g(p, COUNT).to_string();
+        let unit = torque_unit_name(g(p, TQUNIT)).unwrap_or(g(p, TQUNIT)).to_string();
+        let status = g(p, STATUS).trim_end_matches('_').to_string();
+        let torque = g(p, TORQUE).to_string();
+        let ftime = g(p, FTIME).to_string();
+        let thread = g(p, FTHREAD).to_string();
+        let screw = g(p, SCREW).to_string();
+        let prog = g(p, PROGUNIT).to_string();
+        let clock = format!("{}:{}:{}", g(p, H), g(p, MI), g(p, S));
+
+        self.set("verdict", &status);
+        self.set("verdict_detail", &format!("{} {}  ·  {} s  ·  screw {}  ·  {}", fixed(fnum(&torque, 0.0), 3),
+                                            unit, fixed(fnum(&ftime, 0.0), 3), screw, clock));
+        self.set_detail("torque", &fixed(fnum(&torque, 0.0), 4), &unit);
+        self.set_detail("time", &fixed(fnum(&ftime, 0.0), 3), "seconds");
+        self.set_detail("thread", &fixed(fnum(&thread, 0.0), 1), "turns");
+        self.set("program", &prog);
+        self.set("device_id", g(p, DEVID));
+        self.set("jobseq", &format!("{} / {}", g(p, JOB), g(p, SEQ)));
+        let inc = incdec(g(p, INCDEC)).unwrap_or("");
+        let split: Vec<&str> = screw.split('/').collect();
+        match (split.len(), split.first().and_then(|x| py_int(x)), split.get(1).and_then(|x| py_int(x))) {
+            (2, Some(rem), Some(tot)) => {
+                let detail = match inc {
+                    "DEC" => "remaining",
+                    "INC" => "done",
+                    _ => "",
+                };
+                self.set_detail("screw", &format!("{} / {}", rem, tot), detail);
+            }
+            _ => self.set("screw", &screw),
+        }
+
+        self.dev("Torque Unit", &unit);
+        let setting = data100_to_setting(g(p, TQUNIT));
+        self.learn_unit(setting);
+        self.note_program(&prog);
+        self.dev("Tool SN", Self::or_dash(&clean_sn(g(p, TOOLSN))));
+        self.dev("Device SN", Self::or_dash(&clean_sn(g(p, DEVSN))));
+        self.dev("Device ID", Self::or_dash(g(p, DEVID)));
+        self.dev("Job", Self::or_dash(g(p, JOB)));
+        self.dev("Sequence", Self::or_dash(g(p, SEQ)));
+        self.dev("Program Unit", Self::or_dash(&prog));
+        let stop = tool_stop(g(p, TOOLSTOP)).unwrap_or(g(p, TOOLSTOP)).to_string();
+        self.dev("Tool Stop Status", Self::or_dash(&stop));
+        let time = format!("{}/{}/{} {}", g(p, Y), g(p, M), g(p, D), clock);
+        self.dev("Device Time", &time);
+        let dtype = if g(p, DEVTYPE) == "4" { "TCG" } else { Self::or_dash(g(p, DEVTYPE)) }.to_string();
+        self.dev("Device Type", &dtype);
+        self.dev("Tool Connected", "Yes");
+        self.dev("Screw Count", Self::or_dash(&screw));
+
+        // only a NEW device count is a genuinely new tightening record
+        let key = Self::result_key(p);
+        if Some(&key) == self.last_device_count.as_ref() {
+            return;
+        }
+        self.last_device_count = Some(key);
+        self.curve_active = false;
+
+        let up = status.to_uppercase();
+        if up.contains("OKALL") {
+            self.counts[2] += 1;
+            self.counts[0] += 1;
+        } else if up == "OK" {
+            self.counts[0] += 1;
+        } else if up.contains('N') {
+            self.counts[1] += 1;
+        }
+        self.refresh_counts();
+
+        let row: Vec<Value> = vec![
+            json!(self.records.len() + 1),
+            s(&time),
+            s(&count),
+            s(&clean_sn(g(p, TOOLSN))),
+            s(&ftime),
+            s(&torque),
+            s(&unit),
+            s(&thread),
+            s(&status),
+            s(&screw),
+            s(incdec(g(p, INCDEC)).unwrap_or(g(p, INCDEC))),
+            s(&self.barcode),
+            s(g(p, JOB)),
+            s(g(p, SEQ)),
+            s(&prog),
+        ];
+        self.records.push(row.clone());
+        self.emit("result", json!({"row": row}));
+
+        if self.csv_autosave {
+            let written = (|| -> std::io::Result<()> {
+                if self.csv.is_none() {
+                    self.csv = Some(CsvLog::open(&self.log_dir)?);
+                }
+                self.csv.as_mut().map(|c| c.write(&row)).unwrap_or(Ok(()))
+            })();
+            if let Err(e) = written {
+                self.csv = None;
+                self.scan_error(&format!("CSV logging failed: {}", reason(&e)));
+            }
+        }
+        let entry = self.vendor_entry(p);
+        if let Err(e) = self.append_xml(&entry) {
+            self.xml = None;
+            self.scan_error(&format!("XML logging failed: {}", reason(&e)));
+        }
+        if up.contains("OKALL") && !self.barcode.is_empty() {
+            self.part_complete();
+        }
+    }
+
+    fn on_data101(&mut self, p: &[String]) {
+        let (t, tq) = (fnum(g(p, 1), 0.0), fnum(g(p, 2), 0.0));
+        if self.curve_active && !self.curve.is_empty() && t == 0.0 && tq == 0.0 {
+            return; // the controller terminates the curve with a zero pair
+        }
+        if !self.curve_active {
+            self.curve.clear();
+            self.curve_active = true;
+        }
+        if self.curve.len() == CURVE_MAX {
+            self.curve.pop_front();
+        }
+        self.curve.push_back([t, tq]);
+        self.curve_dirty = true;
+    }
+
+    fn on_req101(&mut self, p: &[String], body: &str) {
+        let mut tool = self.get("device/Tool SN");
+        if tool == "--" || tool == "—" {
+            tool.clear();
+        }
+        let bc = req101_barcode(body, p, &tool).trim_end_matches('_').trim().to_string();
+        if !bc.is_empty() {
+            if bc != self.barcode || self.xml.is_none() {
+                self.open_xml(&bc);
+            }
+            self.barcode = bc.clone();
+            self.show_part(&bc);
+            self.set("scan_note", &format!("Part {} received from the controller", bc));
+        }
+    }
+
+    fn on_ans151(&mut self, p: &[String]) {
+        let (tool, dev) = (g(p, 9).to_string(), g(p, 10).to_string());
+        self.cons(&format!("ANS151 -> tool={} device={}", tool, dev));
+        if !tool.is_empty() {
+            self.dev("Tool SN", &tool);
+        }
+        if !dev.is_empty() {
+            self.dev("Device SN", &dev);
+        }
+    }
+
+    fn on_ans116(&mut self, p: &[String]) {
+        let (lo_r, hi_r, lo_t, hi_t) = (fnum(g(p, 12), 0.0), fnum(g(p, 13), 0.0), fnum(g(p, 14), 0.0),
+                                        fnum(g(p, 15), 0.0));
+        if hi_r <= 0.0 && hi_t <= 0.0 {
+            return;
+        }
+        // the torque range is kgf.cm, like every step torque on the wire
+        self.tool_limits = Some([lo_r, hi_r, lo_t, hi_t]);
+        self.tool_name = g(p, 10).to_string();
+        self.show_tool_limits();
+        self.cons(&format!("Tool limits: RPM {}-{}, torque {}-{} kgf.cm", fmt_g(lo_r), fmt_g(hi_r),
+                           fmt_g(lo_t), fmt_g(hi_t)));
+    }
+
+    /// {ANS108} uses a different layout than {CMD103}: each value goes to its own slot.
+    fn on_ans108(&mut self, p: &[String]) {
+        let payload = p.get(9..).map(|x| x.join(",")).unwrap_or_default();
+        let mut slots: HashMap<usize, String> = ANS108_TO_CMD103.iter()
+            .map(|&(slot, idx)| (slot, g(p, idx).to_string())).collect();
+        let start = g(p, ANS108_START_SIGNAL);
+        if start == "0" || start == "1" {
+            slots.insert(14, if start == "0" { "1" } else { "0" }.into());
+        }
+        for (slot, val) in &slots {
+            if is_digits(val) {
+                self.set(&format!("controller/{}", slot_label(*slot)), val);
+            }
+        }
+        for f in CTRL_MAP {
+            let val = slots.get(&f.index).cloned().unwrap_or_default();
+            if !is_digits(&val) {
+                continue;
+            }
+            if f.kind == Kind::Choice {
+                if let Some(name) = f.name_for(&val) {
+                    self.set(&format!("controller/{}", tag(f)), name);
+                }
+            } else {
+                self.set(&format!("controller/{}", tag(f)), &val);
+            }
+        }
+        self.ctrl_loaded = true;
+        let unit_code = slots.get(&2).cloned();
+        self.learn_unit_code(unit_code.as_deref());
+        self.cons(&format!("Controller settings read back: {}", payload));
+        self.set("controller/note", "Loaded from controller. Change what you need, then Write.");
+        self.controller_output = Some(self.get(&format!("controller/{}", slot_label(7))));
+    }
+
+    fn apply_readback(&mut self, payload: Vec<String>) {
+        let rtype = g(&payload, 0).to_string();
+        if rtype == "4" {
+            let f = [g(&payload, 1).to_string(), g(&payload, 2).to_string(), g(&payload, 3).to_string()];
+            self.set("program/note", &format!("Formula read: slope {}, intercept {}, offset {} (written back unchanged).",
+                                              f[0], f[1], f[2]));
+            self.formula = Some(f);
+            return;
+        }
+        if rtype == "3" {
+            self.apply_job_readback(&payload);
+            return;
+        }
+        let num = fnum(g(&payload, 1), -1.0) as i64;
+        let mine = match self.pending_read {
+            Some(form) => {
+                let f = self.form(form);
+                f.rtype == rtype && Some(num) == f.requested_index.or(Some(num))
+            }
+            None => false,
+        };
+        let auto = match self.sp_wait {
+            Some((w, n)) => w == rtype && n == num,
+            None => false,
+        };
+        if auto && rtype == "2" {
+            self.setpoint_program(&payload);
+        }
+        if rtype == "1" {
+            if let Some(step) = self.active_step {
+                if auto || num == step {
+                    self.setpoint_step(&payload);
+                }
+            }
+        }
+        if !mine {
+            return;
+        }
+        let form = match self.pending_read {
+            Some(f) => f,
+            None => return,
+        };
+        let (key, map) = {
+            let f = self.form(form);
+            (f.key, f.map)
+        };
+        for f in map {
+            if f.index >= payload.len() {
+                continue;
+            }
+            let mut raw = payload[f.index].clone();
+            if f.kind == Kind::Choice {
+                raw = f.name_for(&raw).map(String::from).unwrap_or(raw);
+            } else if rtype == "1" && TS_TORQUE_FIELDS.contains(&f.label) {
+                raw = wire_to_display(&raw, &self.shown_unit.clone());
+            }
+            self.set(&format!("{}/{}", key, f.label), &raw);
+        }
+        let (lo, hi) = self.form(form).read_safe;
+        self.form_mut(form).readback = Some(payload);
+        self.set(&format!("{}/note", key), &format!(
+            "Loaded from controller. Fields {}\u{2013}{} are carried straight back into the next write, so values this form does not show are preserved instead of being reset to a default.", lo, hi));
+        self.pending_read = None;
+    }
+
+    /// ANS124 sel 3: [1] job, [2] count, [3] block start (1 or 26), then (seq, TP, TR) triplets;
+    /// retract dir/force/rpm are the 5th-3rd last.
+    fn apply_job_readback(&mut self, payload: &[String]) {
+        if payload.len() < 5 || !is_digits(&payload[1]) || py_int(&payload[1]) != self.read_job {
+            return;
+        }
+        let count = fnum(g(payload, 2), 0.0) as i64;
+        let start = g(payload, 3).to_string();
+        let (base, n) = if self.dev_fw != 0.0 && self.dev_fw <= 1.011 {
+            (0usize, (count.max(0) as usize).min(JS_SEQ_COUNT))
+        } else {
+            (if start == "26" { JS_HALF } else { 0 }, JS_HALF)
+        };
+        for k in 0..n {
+            let (tp, tr) = (g(payload, 4 + 3 * k).to_string(), g(payload, 5 + 3 * k).to_string());
+            if !tp.is_empty() && base + k < JS_SEQ_COUNT {
+                self.set(&format!("job/Seq {:02} · Program", base + k + 1), &(fnum(&tp, 0.0) as i64).to_string());
+                self.set(&format!("job/Seq {:02} · Repeat", base + k + 1), &(fnum(&tr, 0.0) as i64).to_string());
+            }
+        }
+        let dir = dir_name(g_back(payload, 5)).map(String::from).unwrap_or_else(|| self.get("job/Retract direction"));
+        self.set("job/Retract direction", &dir);
+        self.set("job/Retract force (0–9)", g_back(payload, 4));
+        self.set("job/Retract RPM", g_back(payload, 3));
+        self.set("job/note", &format!("Loaded job {} from controller ({} sequences).", payload[1], count));
+        if self.dev_fw != 0.0 && self.dev_fw <= 1.011 {
+            self.job_loaded.extend([0, 1]);
+        } else {
+            self.job_loaded.insert(if start == "26" { 1 } else { 0 });
+        }
+        if self.job_loaded.len() == 2 {
+            let job = self.read_job.unwrap_or(0);
+            self.set("job/note", &format!("Loaded job {} · all 50 sequences.", job));
+        }
+    }
+
+    // ---- torque unit and set point --------------------------------------
+    fn learn_unit(&mut self, setting_code: Option<&str>) {
+        self.learn_unit_code(setting_code);
+    }
+
+    fn learn_unit_code(&mut self, setting_code: Option<&str>) {
+        let unit = match setting_code.and_then(setting_unit) {
+            Some(u) => u,
+            None => return,
+        };
+        if Some(unit) == self.ctrl_unit {
+            return;
+        }
+        self.ctrl_unit = Some(unit);
+        if unit != self.shown_unit {
+            for label in TS_TORQUE_FIELDS {
+                let key = format!("step/{}", label);
+                let v = convert_display(&self.get(&key), &self.shown_unit.clone(), unit);
+                self.set(&key, &v);
+            }
+            self.shown_unit = unit.into();
+        }
+        self.set("torque/Unit", unit);
+        self.refresh_unit_views();
+    }
+
+    fn refresh_unit_views(&mut self) {
+        match self.ctrl_unit {
+            Some(u) => self.set_detail("unit", u, "controller setting"),
+            None => self.set_detail("unit", "", "not read yet"),
+        }
+        let note = format!("Torque values below are in {}{}", self.shown_unit,
+                           if self.ctrl_unit.is_some() { "" } else { " (the controller's unit has not been read yet)" });
+        self.set("step/unit_note", &note);
+        self.show_tool_limits();
+        self.show_setpoint();
+    }
+
+    fn show_tool_limits(&mut self) {
+        if let Some([lo_r, hi_r, lo_t, hi_t]) = self.tool_limits {
+            let unit = self.shown_unit.clone();
+            let text = format!("RPM {}–{}      Torque {}–{} {}      Tool {}", fmt_g(lo_r), fmt_g(hi_r),
+                               wire_value_to_display(lo_t, &unit), wire_value_to_display(hi_t, &unit), unit,
+                               self.tool_name);
+            self.set("tool_limits", &text);
+        }
+    }
+
+    fn note_program(&mut self, prog: &str) {
+        let n = fnum(prog, 0.0) as i64;
+        if n <= 0 {
+            return;
+        }
+        if Some(n) != self.active_prog {
+            self.active_prog = Some(n);
+            self.active_step = None;
+            self.setpoint = None;
+            self.refresh_setpoint();
+        } else if self.setpoint.is_none()
+            && self.sp_asked.map(|t| t.elapsed() > Duration::from_secs(5)).unwrap_or(true) {
+            // a fresh plug-in can miss the first request: ask again until it is answered
+            self.refresh_setpoint();
+        }
+    }
+
+    fn refresh_setpoint(&mut self) {
+        let prog = match self.active_prog {
+            Some(p) if self.engine.running() => p,
+            _ => return,
+        };
+        self.sp_asked = Some(Instant::now());
+        let mut delay = 0;
+        if self.ctrl_unit.is_none() {
+            self.send_simple("CMD108", &["1", "1"], false);
+            delay = 300;
+        }
+        self.sp_wait = Some(("2", prog));
+        self.send_later(delay, "sp_prog", "CMD124", vec!["1".into(), "2".into(), prog.to_string(), "1".into()],
+                        true, "query");
+    }
+
+    /// {ANS124} program: steps 1-5 are slots 4-8; the last step in use tightens to the final torque.
+    fn setpoint_program(&mut self, payload: &[String]) {
+        let steps: Vec<i64> = (4..9).map(|i| fnum(g(payload, i), 0.0) as i64).filter(|&s| s > 0).collect();
+        self.sp_wait = None;
+        let step = match steps.last() {
+            Some(&s) => s,
+            None => return,
+        };
+        self.active_step = Some(step);
+        self.sp_wait = Some(("1", step));
+        self.send_later(300, "sp_step", "CMD124", vec!["1".into(), "1".into(), step.to_string(), "1".into()],
+                        true, "query");
+    }
+
+    fn setpoint_step(&mut self, payload: &[String]) {
+        self.setpoint = Some(Setpoint {
+            prog: self.active_prog.unwrap_or(0),
+            step: self.active_step.unwrap_or(0),
+            rpm: g(payload, STEP_RPM).into(),
+            torque: g(payload, STEP_TORQUE).into(),
+            hi: g(payload, STEP_HI).into(),
+            lo: g(payload, STEP_LO).into(),
+            readback: payload.to_vec(),
+        });
+        if matches!(self.sp_wait, Some(("1", _))) {
+            self.sp_wait = None;
+        }
+        self.show_setpoint();
+        if self.op_loading {
+            self.op_loading = false;
+            self.op_fill();
+        }
+    }
+
+    fn show_setpoint(&mut self) {
+        let sp = match &self.setpoint {
+            Some(sp) => sp.clone(),
+            None => return,
+        };
+        let unit = self.shown_unit.clone();
+        let detail = format!("{}  ·  HI {}  ·  LO {}  ·  P{} step {}", unit, wire_to_display(&sp.hi, &unit),
+                             wire_to_display(&sp.lo, &unit), sp.prog, sp.step);
+        self.set_detail("setpoint", &wire_to_display(&sp.torque, &unit), &detail);
+    }
+
+    /// Re-read what was written so the screen shows the controller's values.
+    fn after_write_ack(&mut self, hdr: &str) {
+        match hdr {
+            "ANS103" => self.send_later(300, "ack_ctrl", "CMD108", strings(&["1", "1"]), false, "query"),
+            "ANS121" => {
+                if let Some(step) = self.active_step {
+                    self.sp_wait = Some(("1", step));
+                    self.send_later(600, "ack_step", "CMD124",
+                                    vec!["1".into(), "1".into(), step.to_string(), "1".into()], true, "query");
+                }
+            }
+            "ANS122" => self.refresh_setpoint(),
+            _ => {}
+        }
+    }
+
+    // ---- operator torque setup ---------------------------------------------
+    fn op_unit(&self) -> String {
+        let u = self.get("torque/Unit");
+        if u.is_empty() { WIRE_UNIT.into() } else { u }
+    }
+
+    fn op_load(&mut self) {
+        if !self.engine.running() {
+            self.set("torque/note", "Connect to the controller first.");
+            return;
+        }
+        let prog = match self.active_prog {
+            Some(p) => p,
+            None => {
+                self.set("torque/note", "Waiting for the controller to report the running program. Try again in a few seconds.");
+                return;
+            }
+        };
+        self.op_loading = true;
+        self.send_simple("CMD108", &["1", "1"], false);
+        self.sp_wait = Some(("2", prog));
+        self.send_later(300, "sp_prog", "CMD124", vec!["1".into(), "2".into(), prog.to_string(), "1".into()],
+                        true, "query");
+        self.set("torque/note", "Loading from the controller…");
+    }
+
+    fn op_fill(&mut self) {
+        let sp = match &self.setpoint {
+            Some(sp) => sp.clone(),
+            None => return,
+        };
+        let unit = self.ctrl_unit.unwrap_or(WIRE_UNIT).to_string();
+        self.set("torque/Unit", &unit);
+        self.op_shown_unit = unit.clone();
+        self.set("torque/unit_note", &format!("Torque values are in {}", unit));
+        self.set("torque/Set Torque", &wire_to_display(&sp.torque, &unit));
+        self.set("torque/HI Torque", &wire_to_display(&sp.hi, &unit));
+        self.set("torque/LO Torque", &wire_to_display(&sp.lo, &unit));
+        self.set("torque/RPM", &fmt_int(&sp.rpm));
+        self.set("torque/target", &format!("Program {}  ·  Step {}  (the step running now)", sp.prog, sp.step));
+        self.set("torque/note", "Loaded from the controller. Change what you need, then Write.");
+        self.op_loaded = true;
+    }
+
+    fn op_check(&mut self) -> (Vec<String>, HashMap<&'static str, f64>, String) {
+        let unit = self.op_unit();
+        let mut problems = Vec::new();
+        let mut wire = HashMap::new();
+        for label in ["Set Torque", "HI Torque", "LO Torque"] {
+            let key = format!("torque/{}", label);
+            let v = fmt_field(&self.get(&key), Kind::Float, Some(decimals(&unit)));
+            self.set(&key, &v);
+            match py_float(&display_to_wire(&v, &unit)) {
+                None => {
+                    problems.push(format!("• {}: not a number", label));
+                    continue;
+                }
+                Some(w) => {
+                    wire.insert(label, w);
+                    if !(WIRE_MIN <= w && w <= WIRE_MAX) {
+                        problems.push(format!("• {}: must be {}–{} {}", label, wire_value_to_display(WIRE_MIN, &unit),
+                                              wire_value_to_display(WIRE_MAX, &unit), unit));
+                    }
+                }
+            }
+        }
+        let rpm = fmt_int(&self.get("torque/RPM"));
+        self.set("torque/RPM", &rpm);
+        let rpm_value = if is_digits(&rpm) { rpm.parse::<f64>().ok() } else { None };
+        if !matches!(rpm_value, Some(r) if (1.0..=99999.0).contains(&r)) {
+            problems.push("• RPM: must be a whole number 1–99999".into());
+        }
+        if wire.len() == 3 && !(wire["LO Torque"] <= wire["Set Torque"] && wire["Set Torque"] <= wire["HI Torque"]) {
+            problems.push("• Set Torque must lie between LO Torque and HI Torque".into());
+        }
+        if let Some([lo_r, hi_r, lo_t, hi_t]) = self.tool_limits {
+            if let Some(r) = rpm_value {
+                if !(lo_r <= r && r <= hi_r) {
+                    problems.push(format!("• RPM {} is outside this tool's range {}–{}", rpm, fmt_g(lo_r), fmt_g(hi_r)));
+                }
+            }
+            if let Some(&t) = wire.get("Set Torque") {
+                if !(lo_t <= t && t <= hi_t) {
+                    problems.push(format!("• Set Torque is outside this tool's range {}–{} {}",
+                                          wire_value_to_display(lo_t, &unit), wire_value_to_display(hi_t, &unit), unit));
+                }
+            }
+        }
+        (problems, wire, rpm)
+    }
+
+    fn op_write(&mut self) {
+        if !self.engine.running() {
+            self.set("torque/note", "Connect to the controller first.");
+            return;
+        }
+        let sp = match &self.setpoint {
+            Some(sp) if Some(sp.step) == self.active_step && Some(sp.prog) == self.active_prog => sp.clone(),
+            _ => {
+                self.set("torque/note", "Press Load first, so the rest of the step is kept.");
+                return;
+            }
+        };
+        let unit = self.op_unit();
+        let new_unit = Some(unit.as_str()) != self.ctrl_unit;
+        if new_unit && !self.ctrl_loaded {
+            self.set("torque/note", "Press Load first, so the controller settings are kept.");
+            return;
+        }
+        let (problems, wire, rpm) = self.op_check();
+        if !problems.is_empty() {
+            self.write_error("Write blocked", &problems.join("\n"));
+            return;
+        }
+        let mut payload = strings(TS_TEMPLATE);
+        carry_readback(&mut payload, &sp.readback, "1", (1, 13));
+        payload[STEP_NO] = sp.step.to_string();
+        payload[STEP_RPM] = rpm.clone();
+        payload[STEP_TORQUE] = fixed(wire["Set Torque"], 2);
+        payload[STEP_HI] = fixed(wire["HI Torque"], 2);
+        payload[STEP_LO] = fixed(wire["LO Torque"], 2);
+        let tc = payload.last().map(|x| x.is_empty()).unwrap_or(false);
+        if tc {
+            payload.pop();
+        }
+        let mut lines = vec![
+            format!("Set Torque   {} {}", self.get("torque/Set Torque"), unit),
+            format!("HI Torque    {} {}", self.get("torque/HI Torque"), unit),
+            format!("LO Torque    {} {}", self.get("torque/LO Torque"), unit),
+            format!("RPM          {}", rpm),
+        ];
+        if new_unit {
+            lines.push(format!("Torque unit  {} → {}", self.ctrl_unit.unwrap_or("?"), unit));
+        }
+        let mut settings: Vec<String> = (0..16).map(|i| {
+            let v = self.get(&format!("controller/{}", slot_label(i)));
+            fmt_int(if v.is_empty() { "0" } else { &v })
+        }).collect();
+        settings[2] = setting_code(&unit).unwrap_or("2").into();
+        let action = Action::OpWrite { prog: sp.prog, step: sp.step, new_unit, settings, payload, tc };
+        self.confirm_write("Write to controller", &format!("Program {}, step {}:\n\n{}", sp.prog, sp.step,
+                                                           lines.join("\n")), action);
+    }
+
+    // ---- engineer forms --------------------------------------------------------
+    fn confirm_write(&mut self, title: &str, text: &str, action: Action) {
+        let token = self.next_id();
+        self.confirmation = Some((token, self.link_id, self.role.clone(), action));
+        self.emit("confirm", json!({"id": token, "title": title, "text": text}));
+    }
+
+    fn run_action(&mut self, action: Action) {
+        match action {
+            Action::Frame { frame, source } => {
+                self.engine.send_frame(&frame, source);
+            }
+            Action::JobWrite { first, second } => {
+                let mut fields = pc_stamp();
+                fields.extend(first);
+                if self.engine.send_frame(&build("CMD123", &fields, true), "write") {
+                    self.send_later(1000, "job_write", "CMD123", second, true, "write");
+                }
+            }
+            Action::OpWrite { prog, step, new_unit, settings, payload, tc } => {
+                if (self.active_prog, self.active_step) != (Some(prog), Some(step)) {
+                    self.write_error("Write blocked", "The running step changed. Load it again before writing.");
+                    return;
+                }
+                let ok = if new_unit {
+                    let mut fields = pc_stamp();
+                    fields.extend(settings);
+                    let ok = self.engine.send_frame(&build("CMD103", &fields, false), "write");
+                    if ok {
+                        self.send_later(400, "op_step", "CMD121", payload, tc, "write");
+                    }
+                    ok
+                } else {
+                    let mut fields = pc_stamp();
+                    fields.extend(payload);
+                    self.engine.send_frame(&build("CMD121", &fields, tc), "write")
+                };
+                if ok {
+                    self.set("torque/note", "Write sent. Waiting for controller read-back.");
+                }
+            }
+        }
+    }
+
+    fn compose(&mut self, form: Form) -> (Vec<String>, bool) {
+        let (key, map, template, rtype, read_safe, rb) = {
+            let f = self.form(form);
+            (f.key, f.map, f.template, f.rtype, f.read_safe, f.readback.clone())
+        };
+        let mut payload = strings(template);
+        if let Some(rb) = &rb {
+            carry_readback(&mut payload, rb, rtype, read_safe);
+        }
+        if rtype == "2" {
+            // formula from the controller, REC bits only on FW >= 2.004
+            if let Some(formula) = &self.formula {
+                for (slot, val) in TP_FORMULA_SLOTS.iter().zip(formula) {
+                    payload[*slot] = val.clone();
+                }
+            }
+            if let Some(rb) = &rb {
+                if rb.len() > 13 && !rb[13].is_empty() {
+                    payload[TP_REC_SLOT] = rb[13].clone();
+                }
+            }
+            if self.dev_fw != 0.0 && self.dev_fw < REC_FIRMWARE {
+                payload.remove(TP_REC_SLOT);
+            }
+        }
+        let shown = self.shown_unit.clone();
+        for f in map {
+            let fkey = format!("{}/{}", key, f.label);
+            let raw0 = self.get(&fkey).trim().to_string();
+            let raw = if f.kind == Kind::Choice {
+                f.code_for(&raw0).map(String::from).unwrap_or(raw0)
+            } else if rtype == "1" && TS_TORQUE_FIELDS.contains(&f.label) {
+                self.set(&fkey, &fmt_field(&raw0, f.kind, Some(decimals(&shown))));
+                display_to_wire(&raw0, &shown)
+            } else {
+                let v = fmt_field(&raw0, f.kind, f.spec);
+                self.set(&fkey, &v);
+                v
+            };
+            while payload.len() <= f.index {
+                payload.push("0".into());
+            }
+            payload[f.index] = raw;
+        }
+        if payload.last().map(|x| x.is_empty()).unwrap_or(false) {
+            payload.pop();
+            (payload, true)
+        } else {
+            (payload, false)
+        }
+    }
+
+    fn read_params(&mut self, form: Form) {
+        let key = self.form(form).key;
+        let idx_raw = self.get(&format!("{}/Read index", key));
+        let idx = fmt_int(if idx_raw.is_empty() { "1" } else { &idx_raw });
+        self.set(&format!("{}/Read index", key), &idx);
+        self.pending_read = Some(form);
+        let rtype = self.form(form).rtype;
+        self.form_mut(form).requested_index = py_int(&idx);
+        self.send_simple("CMD124", &["1", rtype, &idx, "1"], true);
+        if rtype == "2" {
+            self.send_later(300, "formula", "CMD124", strings(&["1", "4", "0", "1"]), true, "query");
+        }
+        let title = self.form(form).title;
+        self.cons(&format!("Read requested: {} #{}", title, idx));
+    }
+
+    fn check_limits(&self, form: Form) -> Vec<String> {
+        let [lo_r, hi_r, lo_t, hi_t] = match self.tool_limits {
+            Some(l) => l,
+            None => return vec![],
+        };
+        let f = self.form(form);
+        let mut problems = Vec::new();
+        if f.map.iter().any(|p| p.label == "RPM") {
+            let r = fnum(&self.get(&format!("{}/RPM", f.key)), -1.0);
+            if r >= 0.0 && !(lo_r <= r && r <= hi_r) {
+                problems.push(format!("RPM {} is outside this tool's range {}-{}", fmt_g(r), fmt_g(lo_r), fmt_g(hi_r)));
+            }
+        }
+        let unit = &self.shown_unit;
+        for name in TS_TORQUE_FIELDS {
+            if f.map.iter().any(|p| p.label == *name) {
+                let t = fnum(&self.get(&format!("{}/{}", f.key, name)), -1.0);
+                if t > 0.0 && !(lo_t <= to_wire(t, unit) && to_wire(t, unit) <= hi_t) {
+                    problems.push(format!("{} {} {} is outside this tool's range {}-{} {}", name, fmt_g(t), unit,
+                                          wire_value_to_display(lo_t, unit), wire_value_to_display(hi_t, unit), unit));
+                }
+            }
+        }
+        problems
+    }
+
+    fn write_params(&mut self, form: Form) {
+        // Validate every field first: one malformed value and the controller drops the frame.
+        let (key, map, rtype, wcmd) = {
+            let f = self.form(form);
+            (f.key, f.map, f.rtype, f.wcmd)
+        };
+        let shown = self.shown_unit.clone();
+        let mut problems = Vec::new();
+        for f in map {
+            if f.kind == Kind::Choice {
+                continue;
+            }
+            let fkey = format!("{}/{}", key, f.label);
+            let torque = rtype == "1" && TS_TORQUE_FIELDS.contains(&f.label);
+            let value = if torque {
+                let v = fmt_field(&self.get(&fkey), f.kind, Some(decimals(&shown)));
+                self.set(&fkey, &v);
+                display_to_wire(&v, &shown)
+            } else {
+                let v = fmt_field(&self.get(&fkey), f.kind, f.spec);
+                self.set(&fkey, &v);
+                v
+            };
+            if let Some(mut err) = validate_field(&value, f.kind, f.lo, f.hi) {
+                if torque {
+                    err.push_str(" kgf.cm");
+                }
+                problems.push(format!("\u{2022} {}: {}", f.label, err));
+            }
+        }
+        problems.extend(self.check_limits(form).into_iter().map(|p| format!("\u{2022} {}", p)));
+        if rtype == "2" && self.formula.is_none() {
+            problems.push("\u{2022} Press 'Read from controller' first: a program write also carries the calibration formula, which must be the controller's own values".into());
+        }
+        let (payload, tc) = self.compose(form);
+        let mut fields = pc_stamp();
+        fields.extend(payload);
+        let frame = build(wcmd, &fields, tc);
+        if !problems.is_empty() {
+            self.write_error("Write blocked", &format!(
+                "These values would make the controller reject the whole frame, so nothing would change:\n\n{}",
+                problems.join("\n")));
+            return;
+        }
+        self.confirm_write("Write to controller", &format!("Send these parameters to the controller?\n\n{}", frame),
+                           Action::Frame { frame: frame.clone(), source: "write" });
+    }
+
+    fn js_payloads(&self) -> (Vec<String>, Vec<String>) {
+        let or = |v: String, d: &str| if v.is_empty() { d.to_string() } else { v };
+        let job = fmt_int(&or(self.get("job/Job number"), "1"));
+        let tail = vec![
+            dir_code(&self.get("job/Retract direction")).unwrap_or("0").to_string(),
+            fmt_int(&or(self.get("job/Retract force (0–9)"), "5")),
+            fmt_int(&or(self.get("job/Retract RPM"), "500")),
+            "1".to_string(),
+        ];
+        let mut out = Vec::new();
+        for half in 0..2 {
+            let mut payload = vec!["1".to_string(), job.clone(), half.to_string()];
+            for i in half * JS_HALF..half * JS_HALF + JS_HALF {
+                payload.push(fmt_int(&or(self.get(&format!("job/Seq {:02} · Program", i + 1)), "0")));
+                payload.push(fmt_int(&or(self.get(&format!("job/Seq {:02} · Repeat", i + 1)), "0")));
+            }
+            payload.extend(tail.iter().cloned());
+            out.push(payload);
+        }
+        let second = out.pop().unwrap_or_default();
+        let first = out.pop().unwrap_or_default();
+        (first, second)
+    }
+
+    fn write_js(&mut self) {
+        let mut problems = Vec::new();
+        for i in 0..JS_SEQ_COUNT {
+            for name in ["Program", "Repeat"] {
+                let v = self.get(&format!("job/Seq {:02} · {}", i + 1, name));
+                let v = if v.is_empty() { "0".to_string() } else { v };
+                if let Some(err) = validate_field(&v, Kind::Int, Some(0.0), Some(99.0)) {
+                    problems.push(format!("\u{2022} Seq {} {}: {}", i + 1, name.to_lowercase(), err));
+                }
+            }
+        }
+        let force = self.get("job/Retract force (0–9)");
+        let force = if force.is_empty() { "5".to_string() } else { force };
+        if let Some(err) = validate_field(&force, Kind::Int, Some(0.0), Some(9.0)) {
+            problems.push(format!("\u{2022} Retract force: {}", err));
+        }
+        if !problems.is_empty() {
+            problems.truncate(15);
+            self.write_error("Write blocked", &problems.join("\n"));
+            return;
+        }
+        let (first, second) = self.js_payloads();
+        let mut fields = pc_stamp();
+        fields.extend(first.iter().cloned());
+        let preview: String = build("CMD123", &fields, true).chars().take(260).collect();
+        let text = format!("Send both halves of job {}, one second apart?\n\n{}\n\nReverse button direction: {} (field {} = {}).",
+                           first[1], preview, self.get("job/Retract direction"), JS_RETRACT_DIR, first[JS_RETRACT_DIR]);
+        self.confirm_write("Write Job Sequence", &text, Action::JobWrite { first, second });
+    }
+
+    fn read_js(&mut self) {
+        let job = self.get("job/Job number");
+        let job = fmt_int(if job.is_empty() { "1" } else { &job });
+        self.set("job/Job number", &job);
+        self.send_simple("CMD124", &["1", "3", &job, "1"], true);
+        self.cons(&format!("Read requested: Job Sequence #{}", job));
+    }
+
+    fn write_ctrl(&mut self) {
+        // start from the raw slots so untouched slots keep the controller's own values
+        let mut payload: Vec<String> = (0..16).map(|i| {
+            let v = self.get(&format!("controller/{}", slot_label(i)));
+            fmt_int(if v.is_empty() { "0" } else { &v })
+        }).collect();
+        for f in CTRL_MAP {
+            let raw = self.get(&format!("controller/{}", f.label)).trim().to_string();
+            payload[f.index] = if f.kind == Kind::Choice {
+                f.code_for(&raw).map(String::from).unwrap_or(raw)
+            } else {
+                fmt_field(&raw, f.kind, f.spec)
+            };
+        }
+        let mut fields = pc_stamp();
+        fields.extend(payload.iter().cloned());
+        let frame = build("CMD103", &fields, false);
+        let warn = if Some(&payload[7]) != self.controller_output.as_ref() {
+            "Changing Output Select can interrupt the controller connection.\n\n"
+        } else {
+            ""
+        };
+        self.confirm_write("Write controller settings", &format!("{}Send these settings to the controller?\n\n{}", warn, frame),
+                           Action::Frame { frame, source: "write" });
+    }
+
+    // ---- recording -------------------------------------------------------------
+    fn scan_error(&mut self, msg: &str) {
+        self.set("scan_note", msg);
+    }
+
+    fn open_xml(&mut self, barcode: &str) {
+        self.xml = None;
+        self.xml_file_path.clear();
+        if !config::flag(&self.cfg, "xml_enabled", true) {
+            return;
+        }
+        let dir = config::text(&self.cfg, "xml_dir");
+        let folder = if dir.is_empty() { self.data_dir.join("XMLFiles") } else { PathBuf::from(dir) };
+        if let Err(e) = std::fs::create_dir_all(&folder) {
+            self.scan_error(&format!("Cannot create folder: {}", reason(&e)));
+            return;
+        }
+        let path = folder.join(format!("{}.xml", record::safe_name(barcode)));
+        self.xml_file_path = path.to_string_lossy().into_owned();
+        self.xml = Some(PartXml { path });
+    }
+
+    fn show_part(&mut self, code: &str) {
+        self.set("barcode", code);
+        let name = Path::new(&self.xml_file_path).file_name().map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.set("part_file", &name);
+    }
+
+    /// The controller's screw count finished (OKALL): this part's file is complete.
+    fn part_complete(&mut self) {
+        let done = std::mem::take(&mut self.barcode);
+        self.xml = None;
+        self.xml_file_path.clear();
+        self.set("barcode", "");
+        self.set("part_file", "");
+        self.set("scan_note", &format!("{} complete · scan the next part", done));
+    }
+
+    fn vendor_entry(&self, p: &[String]) -> Vec<(&'static str, String)> {
+        use d100::*;
+        let user = config::text(&self.cfg, "xml_user");
+        vec![
+            ("User", if user.is_empty() { "Administrator".into() } else { user }),
+            ("Date_Time", format!("{}-{}-{} {}:{}:{}", g(p, Y), g(p, M), g(p, D), g(p, H), g(p, MI), g(p, S))),
+            ("Barcode", self.barcode.clone()),
+            ("Status", g(p, STATUS).into()),
+            ("Tool_SN", g(p, TOOLSN).into()),
+            ("Device_SN", g(p, DEVSN).into()),
+            ("Device_Count", g(p, COUNT).into()),
+            ("Job", g(p, JOB).into()),
+            ("Sequence", g(p, SEQ).into()),
+            ("Program_unit", g(p, PROGUNIT).into()),
+            ("Torque", g(p, TORQUE).into()),
+            ("Torque_unit", g(p, TQUNIT).into()),
+            ("Fastening_time", g(p, FTIME).into()),
+            ("Fastening_thread", g(p, FTHREAD).into()),
+            ("Screw_count", g(p, SCREW).into()),
+            ("Tool_Stop_Status", g(p, TOOLSTOP).into()),
+        ]
+    }
+
+    fn append_xml(&mut self, entry: &[(&'static str, String)]) -> std::io::Result<()> {
+        if !config::flag(&self.cfg, "xml_enabled", true) {
+            return Ok(());
+        }
+        if self.xml.is_none() {
+            if !config::flag(&self.cfg, "xml_unassigned", true) {
+                return Ok(());
+            }
+            self.open_xml("NO-BARCODE");
+            if self.xml.is_none() {
+                return Ok(());
+            }
+        }
+        let fields: String = entry.iter().map(|(k, v)| format!("<{k}>{}</{k}>\r\n", record::xesc(v))).collect();
+        if let Some(x) = &self.xml {
+            x.append(&fields)?;
+        }
+        if !self.xml_file_path.is_empty() {
+            let name = Path::new(&self.xml_file_path).file_name().map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            self.set("scan_note", &format!("Logging \u{2192} {}", name));
+        }
+        Ok(())
+    }
+
+    fn refresh_counts(&mut self) {
+        self.update("counts", json!({"OK": self.counts[0], "NG": self.counts[1], "OKALL": self.counts[2]}));
+    }
+
+    fn barcode_len(&self) -> Result<usize, String> {
+        let raw = config::text(&self.cfg, "barcode_len");
+        if raw.trim().is_empty() {
+            return Ok(0);
+        }
+        py_int(&raw).map(|n| n.max(0) as usize).ok_or_else(|| "The barcode length setting is not a whole number.".into())
+    }
+
+    fn refresh_barcode_rule(&mut self) {
+        let minimum = if config::flag(&self.cfg, "barcode_enforce", true) { self.barcode_len().unwrap_or(0) } else { 0 };
+        self.update("barcode_length", json!(minimum));
+    }
+
+    fn scan(&mut self, value: &str) -> Result<(), String> {
+        let mut code = value.trim().to_string();
+        if config::flag(&self.cfg, "barcode_upper", true) {
+            code = code.to_uppercase();
+        }
+        if code.is_empty() {
+            return Ok(());
+        }
+        if config::flag(&self.cfg, "barcode_enforce", true) {
+            let length = self.barcode_len()?;
+            let prefix = config::text(&self.cfg, "barcode_prefix").trim().to_string();
+            let n = code.chars().count();
+            if length > 0 && n != length {
+                return Err(format!("Barcode needs {} characters. Received {}.", length, n));
+            }
+            if !prefix.is_empty() && !code.starts_with(&prefix) {
+                return Err(format!("Barcode must start with {}.", prefix));
+            }
+        }
+        if code != self.barcode || self.xml.is_none() {
+            self.open_xml(&code);
+            self.barcode = code.clone();
+            self.show_part(&code);
+        }
+        self.set("scan_note", &format!("Active part · {}", code));
+        Ok(())
+    }
+
+    fn set_csv_autosave(&mut self, enabled: bool) {
+        self.csv_autosave = enabled;
+        self.update("csv_autosave", Value::Bool(enabled));
+        if !enabled {
+            self.csv = None;
+        }
+    }
+
+    fn save_preferences(&mut self, changes: Map<String, Value>) -> Result<(), String> {
+        let mut new = self.cfg.clone();
+        for (k, v) in changes {
+            new.insert(k, v);
+        }
+        config::save_config(&self.cfg_path, &new)?;
+        self.cfg = new;
+        Ok(())
+    }
+
+    fn verify_password(&self, role: &str, password: &str) -> bool {
+        let (salt, digest) = if role == "operator" { ("op_salt", "op_hash") } else { ("salt", "pw_hash") };
+        config::same(&config::hash_pw(password, &config::text(&self.cfg, salt)), &config::text(&self.cfg, digest))
+    }
+
+    fn require(&self, role: &str) -> Result<(), String> {
+        if self.role != "engineer" && self.role != role {
+            return Err(format!("Sign in as {} to use this feature.", role));
+        }
+        Ok(())
+    }
+
+    fn require_connected(&self) -> Result<(), String> {
+        let online = self.state.get("link").and_then(|l| l.get("status")).and_then(Value::as_str) == Some("online");
+        if !self.engine.running() || !online {
+            return Err("Connect to the controller first.".into());
+        }
+        Ok(())
+    }
+
+    // ---- requests from the window --------------------------------------------------
+    fn apply_connection(&mut self, request: &Value) -> Result<(), String> {
+        let mut values = Map::new();
+        for key in CONNECTION_KEYS {
+            let v = request.get(key).ok_or_else(|| format!("Missing connection value: {}", key))?;
+            values.insert(key.into(), v.clone());
+        }
+        let mode = config::text(&values, "conn_mode");
+        if mode != SERIAL && mode != LAN {
+            return Err("Choose RS-232 or LAN.".into());
+        }
+        for key in ["conn_port", "conn_baud", "conn_host", "conn_tcpport"] {
+            let v = config::text(&values, key).trim().to_string();
+            values.insert(key.into(), s(&v));
+        }
+        if mode == LAN {
+            let (host, port) = (config::text(&values, "conn_host"), config::text(&values, "conn_tcpport"));
+            let ok = is_digits(&port) && port.parse::<u32>().map(|p| (1..=65535).contains(&p)).unwrap_or(false);
+            if host.is_empty() || !ok {
+                return Err("Enter the controller address and a TCP port from 1 to 65535.".into());
+            }
+        } else {
+            let baud = config::text(&values, "conn_baud");
+            let ok = is_digits(&baud) && baud.parse::<u64>().map(|b| (1..=4_000_000).contains(&b)).unwrap_or(false);
+            if !ok {
+                return Err("Enter a valid RS-232 baud rate.".into());
+            }
+        }
+        self.save_preferences(values.clone())?;
+        self.disconnect();
+        for (k, v) in values {
+            self.link_prefs.insert(k, v);
+        }
+        if self.opening {
+            self.link("searching", "Switching connection…");
+        } else {
+            self.connect();
+        }
+        Ok(())
+    }
+
+    fn values_text(values: &Value, key: &str) -> Result<String, String> {
+        values.get(key).map(config::value_text).ok_or_else(|| format!("Missing value: {}", key))
+    }
+
+    fn set_values(&mut self, form: &str, labels: &[String], values: &Value) {
+        for label in labels {
+            if let Some(v) = values.get(label.as_str()) {
+                let text = config::value_text(v).trim().to_string();
+                self.set(&format!("{}/{}", form, label), &text);
+            }
+        }
+    }
+
+    fn form_labels(&self, form: &str) -> Vec<String> {
+        self.forms.get(form).and_then(Value::as_array).map(|list| {
+            list.iter().filter_map(|f| f.get("label").and_then(Value::as_str).map(String::from)).collect()
+        }).unwrap_or_default()
+    }
+
+    fn controller_action(&mut self, form: &str, action: &str, values: &Value) -> Result<(), String> {
+        self.require(if form == "torque" { "operator" } else { "engineer" })?;
+        self.require_connected()?;
+        if action == "write" && (self.jobs.contains_key("op_step") || self.jobs.contains_key("job_write")) {
+            return Err("The previous write is still in progress.".into());
+        }
+        match form {
+            "torque" => {
+                if action == "read" {
+                    self.op_loaded = false;
+                    self.op_load();
+                    return Ok(());
+                }
+                if !self.op_loaded {
+                    return Err("Load the active step from the controller first.".into());
+                }
+                let unit = Self::values_text(values, "Unit")?;
+                if setting_code(&unit).is_none() {
+                    return Err("Select a torque unit.".into());
+                }
+                self.set("torque/Unit", &unit);
+                self.op_shown_unit = unit;
+                let labels = strings(&["Set Torque", "HI Torque", "LO Torque", "RPM"]);
+                self.set_values("torque", &labels, values);
+                self.op_write();
+            }
+            "controller" => {
+                if action == "read" {
+                    self.send_simple("CMD108", &["1", "1"], false);
+                    return Ok(());
+                }
+                if !self.ctrl_loaded {
+                    return Err("Read the controller settings before writing.".into());
+                }
+                for f in CTRL_MAP {
+                    let value = Self::values_text(values, f.label)?;
+                    let error = validate_field(&value, f.kind, f.lo, f.hi);
+                    if error.is_some() || (f.kind == Kind::Choice && f.code_for(&value).is_none()) {
+                        return Err(format!("{} · {}", f.label, error.unwrap_or_else(|| "Select a value.".into())));
+                    }
+                }
+                for i in 0..16 {
+                    if let Some(v) = values.get(slot_label(i).as_str()) {
+                        if !is_digits(&config::value_text(v)) {
+                            return Err(format!("Controller slot {} needs a whole number.", i));
+                        }
+                    }
+                }
+                let labels = self.form_labels("controller");
+                self.set_values("controller", &labels, values);
+                self.write_ctrl();
+            }
+            "step" | "program" => {
+                let which = if form == "step" { Form::Step } else { Form::Program };
+                if action == "read" {
+                    let index = Self::values_text(values, "Read index")?;
+                    let max = if which == Form::Step { 250 } else { 99 };
+                    if !is_digits(&index) || !index.parse::<u32>().map(|i| (1..=max).contains(&i)).unwrap_or(false) {
+                        return Err("Enter a valid read index.".into());
+                    }
+                    self.form_mut(which).readback = None;
+                    if which == Form::Program {
+                        self.formula = None;
+                    }
+                    self.set(&format!("{}/note", form), &format!("Reading {} {}…", form, index));
+                    self.set(&format!("{}/Read index", form), &index);
+                    self.read_params(which);
+                    return Ok(());
+                }
+                let index = Self::values_text(values, if which == Form::Step { "Step" } else { "Program" })?;
+                let loaded = self.form(which).readback.as_ref().map(|rb| py_int(g(rb, 1)));
+                let ok = match loaded {
+                    Some(Some(n)) => is_digits(&index) && index.parse::<i64>().ok() == Some(n),
+                    _ => false,
+                };
+                if !ok {
+                    return Err(format!("Read this {} from the controller before writing.", form));
+                }
+                let map = self.form(which).map;
+                for f in map {
+                    let value = Self::values_text(values, f.label)?.trim().to_string();
+                    if f.kind == Kind::Choice && f.code_for(&value).is_none() {
+                        return Err(format!("{} · Select a value.", f.label));
+                    }
+                    if f.kind == Kind::Text && (!value.chars().all(|c| c.is_ascii() && !c.is_ascii_control())
+                        || value.contains([',', '{', '}'])) {
+                        return Err(format!("{} · Use ASCII letters, numbers or spaces.", f.label));
+                    }
+                }
+                let labels: Vec<String> = map.iter().map(|f| f.label.to_string()).collect();
+                self.set_values(form, &labels, values);
+                self.write_params(which);
+            }
+            "job" => {
+                let job = Self::values_text(values, "Job number")?;
+                if !is_digits(&job) || !job.parse::<u32>().map(|j| (1..=50).contains(&j)).unwrap_or(false) {
+                    return Err("Enter a job number from 1 to 50.".into());
+                }
+                self.set("job/Job number", &job);
+                if action == "read" {
+                    self.job_loaded.clear();
+                    self.read_job = job.parse().ok();
+                    self.read_js();
+                    return Ok(());
+                }
+                if self.job_loaded.len() != 2 || self.read_job != job.parse().ok() {
+                    return Err("Read both halves of this job from the controller first.".into());
+                }
+                let rpm = Self::values_text(values, "Retract RPM")?;
+                if !is_digits(&rpm) || !rpm.parse::<u64>().map(|r| (1..=99999).contains(&r)).unwrap_or(false) {
+                    return Err("Enter a retract RPM from 1 to 99999.".into());
+                }
+                let labels = self.form_labels("job");
+                let labels: Vec<String> = labels.into_iter().filter(|l| l != "Job number").collect();
+                self.set_values("job", &labels, values);
+                self.write_js();
+            }
+            _ => return Err(format!("Unknown form: {}", form)),
+        }
+        Ok(())
+    }
+
+    fn request(&mut self, msg: &Value) -> Result<(), String> {
+        let action = msg.get("action").and_then(Value::as_str).ok_or("Missing action")?.to_string();
+        let text = |key: &str| -> Result<String, String> { Self::values_text(msg, key) };
+        match action.as_str() {
+            "sign_in" => {
+                let role = text("role")?;
+                let password = text("password")?;
+                if !(role == "operator" || role == "engineer") || !self.verify_password(&role, &password) {
+                    return Err("Invalid role or password.".into());
+                }
+                self.role = role.clone();
+                self.set("role", &role);
+            }
+            "sign_out" => {
+                self.role.clear();
+                self.op_loaded = false;
+                self.confirmation = None;
+                self.set("role", "");
+            }
+            "connect" | "disconnect" => {
+                self.require("engineer")?;
+                if action == "connect" {
+                    let values = msg.get("values").cloned().ok_or("Missing connection values")?;
+                    self.apply_connection(&values)?;
+                } else {
+                    self.disconnect();
+                }
+            }
+            "read" | "write" => {
+                let form = text("form")?;
+                let values = msg.get("values").cloned().unwrap_or(Value::Object(Map::new()));
+                self.controller_action(&form, &action, &values)?;
+            }
+            "confirm" => {
+                let id = msg.get("id").and_then(Value::as_u64);
+                let accept = msg.get("accept").and_then(Value::as_bool).unwrap_or(false);
+                if let Some((token, link, role, act)) = self.confirmation.take() {
+                    if Some(token) == id && link == self.link_id && role == self.role && accept {
+                        self.require_connected()?;
+                        self.run_action(act);
+                    }
+                }
+            }
+            "scan" => self.scan(&text("code")?)?,
+            "clear_curve" => {
+                self.curve.clear();
+                self.curve_active = false;
+                self.curve_dirty = true;
+            }
+            "reset" => {
+                self.counts = [0; 3];
+                self.refresh_counts();
+            }
+            "clear_results" => {
+                self.records.clear();
+                self.emit("clear_results", json!({}));
+            }
+            "export_csv" | "export_xml" => {
+                if self.records.is_empty() {
+                    return Err("No results to export yet.".into());
+                }
+                let path = text("path")?;
+                let result = if action == "export_csv" {
+                    record::save_csv(Path::new(&path), &self.records)
+                } else {
+                    record::save_xml(Path::new(&path), &self.records)
+                };
+                result.map_err(|e| format!("{}: {}", path, reason(&e)))?;
+                self.notice("Export complete", &path, "success");
+            }
+            "csv_autosave" => {
+                let enabled = msg.get("enabled").map(|v| config::flag(&json!({"v": v}).as_object().cloned().unwrap_or_default(), "v", false))
+                    .ok_or("Missing value: enabled")?;
+                self.set_csv_autosave(enabled);
+            }
+            "appearance" => {
+                let theme = text("theme")?;
+                if !matches!(theme.as_str(), "light" | "dark" | "system") {
+                    return Err("Choose System, Light or Dark.".into());
+                }
+                let mut change = Map::new();
+                change.insert("theme".into(), s(&theme));
+                self.save_preferences(change)?;
+                self.set("theme", &theme);
+            }
+            "preferences" => {
+                self.require("engineer")?;
+                let values = msg.get("values").cloned().ok_or("Missing preferences")?;
+                let mut changes = Map::new();
+                for key in PREFERENCES {
+                    if let Some(v) = values.get(key) {
+                        changes.insert(key.into(), v.clone());
+                    }
+                }
+                let len = changes.get("barcode_len").map(config::value_text)
+                    .unwrap_or_else(|| config::text(&self.cfg, "barcode_len"));
+                if !is_digits(&len) {
+                    return Err("Barcode length must be a whole number.".into());
+                }
+                if let Some(Value::String(t)) = changes.get("theme") {
+                    if !matches!(t.as_str(), "light" | "dark" | "system") {
+                        return Err("Choose System, Light or Dark.".into());
+                    }
+                }
+                let xml_dir_changed = changes.contains_key("xml_dir");
+                self.save_preferences(changes)?;
+                let csv = config::flag(&self.cfg, "csv_autosave", true);
+                self.set_csv_autosave(csv);
+                self.refresh_barcode_rule();
+                let theme = config::text(&self.cfg, "theme");
+                self.set("theme", if theme.is_empty() { "system" } else { &theme });
+                if !config::flag(&self.cfg, "xml_enabled", true) || xml_dir_changed {
+                    self.xml = None;
+                }
+                self.notice("Preferences saved", "", "success");
+            }
+            "password" => {
+                self.require("engineer")?;
+                let role = text("role")?;
+                if role != "engineer" && role != "operator" {
+                    return Err("Select an account.".into());
+                }
+                if role == "engineer" && !self.verify_password("engineer", &text("current")?) {
+                    return Err("Enter the current engineer password.".into());
+                }
+                let password = text("password")?;
+                if password.chars().count() < 4 {
+                    return Err("Use at least four characters.".into());
+                }
+                let salt = config::token_hex(8);
+                let (ks, kh) = if role == "operator" { ("op_salt", "op_hash") } else { ("salt", "pw_hash") };
+                let mut change = Map::new();
+                change.insert(kh.into(), s(&config::hash_pw(&password, &salt)));
+                change.insert(ks.into(), s(&salt));
+                self.save_preferences(change)?;
+                self.notice("Password updated", "", "success");
+            }
+            "limits" => {
+                self.require("engineer")?;
+                self.require_connected()?;
+                self.send_simple("CMD116", &["1", "1"], false);
+            }
+            "console" => {
+                self.require("engineer")?;
+                self.require_connected()?;
+                let cmd = text("command")?.trim().to_string();
+                let fields = text("fields")?.trim().to_string();
+                if cmd.is_empty() || !cmd.chars().all(|c| c.is_ascii_alphanumeric()) || fields.contains(['{', '}', '\r', '\n']) {
+                    return Err("Enter a command header and comma-separated fields.".into());
+                }
+                let list: Vec<String> = if fields.is_empty() { vec![] } else { fields.split(',').map(String::from).collect() };
+                let frame = build(&cmd, &list, true);
+                self.confirm_write("Send raw frame", &frame.clone(), Action::Frame { frame, source: "console" });
+            }
+            "console_options" => {
+                self.require("engineer")?;
+                let flag = |k: &str| msg.get(k).and_then(Value::as_bool).unwrap_or(false);
+                self.pause = flag("pause");
+                self.hide_hb = flag("hide");
+                self.ack_none = flag("passive");
+                self.engine.set_ack(!self.ack_none);
+            }
+            "list_ports" => {
+                let ports = candidate_ports(&self.last_serial_port);
+                self.emit("ports", json!({"ports": ports}));
+            }
+            "snapshot" => {
+                // a reloaded window asks for everything again
+                self.emit("snapshot", json!({"values": self.state, "results": self.records,
+                                             "curve": self.curve.iter().collect::<Vec<_>>(),
+                                             "headers": self.headers}));
+            }
+            other => return Err(format!("Unknown action: {}", other)),
+        }
+        Ok(())
+    }
+
+    // ---- main loop -----------------------------------------------------------------
+    fn tick(&mut self, item: Option<Inbox>) -> bool {
+        match item {
+            Some(Inbox::Stop) => return false,
+            Some(Inbox::Request(msg)) => {
+                if let Err(e) = self.request(&msg) {
+                    if e == "Invalid role or password." {
+                        self.notice("Sign-in failed", &e, "error");
+                    } else {
+                        self.write_error("Action failed", &e);
+                    }
+                }
+            }
+            Some(Inbox::Opened(opened)) => self.on_opened(*opened),
+            Some(Inbox::Invalid(text)) => self.write_error("Invalid request", &text),
+            None => {}
+        }
+        for _ in 0..256 {
+            match self.engine.try_event() {
+                Some(event) => self.on_engine_event(event),
+                None => break,
+            }
+        }
+        if let Some(t) = self.last_message_at {
+            if t.elapsed() >= Duration::from_secs(15) {
+                self.on_engine_event(EngineEvent::Lost("No controller frames received for 15 seconds.".into()));
+            }
+        }
+        let now = Instant::now();
+        while let Some(Reverse((when, key))) = self.timers.peek().copied() {
+            if when > now {
+                break;
+            }
+            self.timers.pop();
+            let action = self.timer_actions.remove(&key);
+            if self.cancelled.remove(&key) {
+                continue;
+            }
+            if let Some(timer) = action {
+                self.run_timer(timer);
+            }
+        }
+        true
+    }
+
+    fn flush(&mut self) {
+        if !self.dirty.is_empty() {
+            let values = std::mem::take(&mut self.dirty);
+            self.emit("state", json!({"values": values}));
+        }
+        if !self.frames.is_empty() {
+            let lines = std::mem::take(&mut self.frames);
+            let headers = self.headers.clone();
+            self.emit("frames", json!({"lines": lines, "headers": headers}));
+        }
+        if self.curve_dirty {
+            self.curve_dirty = false;
+            let points: Vec<[f64; 2]> = self.curve.iter().copied().collect();
+            self.emit("curve", json!({"points": points}));
+        }
+    }
+
+    pub fn run(&mut self) {
+        self.start();
+        self.flush();
+        loop {
+            let first = match self.inbox.recv_timeout(Duration::from_millis(25)) {
+                Ok(item) => Some(item),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => Some(Inbox::Stop),
+            };
+            let mut items = vec![first];
+            while items.len() < 64 {
+                match self.inbox.try_recv() {
+                    Ok(item) => items.push(Some(item)),
+                    Err(_) => break,
+                }
+            }
+            let mut keep = true;
+            for item in items {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.tick(item)));
+                match result {
+                    Ok(true) => {}
+                    Ok(false) => keep = false,
+                    Err(panic) => {
+                        let text = panic.downcast_ref::<String>().cloned()
+                            .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+                            .unwrap_or_else(|| "unknown error".into());
+                        self.write_error("Internal error", &text);
+                    }
+                }
+                if !keep {
+                    break;
+                }
+            }
+            self.flush();
+            if !keep {
+                break;
+            }
+        }
+        self.disconnect();
+        self.xml = None;
+        self.flush();
+    }
+}
+
+pub fn slot_label(i: usize) -> String {
+    format!("Slot {} · {}", i, CTRL_SLOT_NAMES[i])
+}
+
+/// Copy the controller's own values into a write payload, so fields the form does not show
+/// are kept instead of reset to a default.
+fn carry_readback(payload: &mut [String], rb: &[String], rtype: &str, read_safe: (usize, usize)) {
+    let (lo, hi) = read_safe;
+    let end = (hi + 1).min(payload.len()).min(rb.len());
+    for i in lo..end {
+        payload[i] = rb[i].clone();
+    }
+    // keep the controller's KP/KI/torque-increase/slope
+    if rtype == "1" {
+        for (w, r) in TS_READ_EXTRA {
+            if r < rb.len() && w < payload.len() && !rb[r].is_empty() {
+                payload[w] = rb[r].clone();
+            }
+        }
+    }
+}
+
+fn open_controller(settings: &Map<String, Value>, cancel: &AtomicBool, log_dir: &Path, last_port: &str,
+                   generation: u64) -> Opened {
+    let fail = |error: String, retry: bool| Opened { generation, engine: None, endpoint: String::new(),
+                                                     initial: vec![], error, retry };
+    let mode = config::text(settings, "conn_mode");
+    enum Target {
+        Tcp(String, u16),
+        Serial(String, u32),
+    }
+    let targets: Vec<(String, Target)> = if mode == LAN {
+        let host = config::text(settings, "conn_host").trim().to_string();
+        let port = config::text(settings, "conn_tcpport").trim().parse::<u32>().ok().filter(|p| (1..=65535).contains(p));
+        match (host.is_empty(), port) {
+            (false, Some(port)) => vec![(format!("{}:{}", host, port), Target::Tcp(host, port as u16))],
+            // the saved default is incomplete: retrying cannot help, so stay quiet
+            _ => return fail("Set up the connection · Enter the LAN controller address and TCP port.".into(), false),
+        }
+    } else {
+        let baud = match config::text(settings, "conn_baud").trim().parse::<u32>() {
+            Ok(b) if b > 0 => b,
+            _ => return fail("Set up the connection · Enter a positive serial baud rate.".into(), false),
+        };
+        let chosen = config::text(settings, "conn_port").trim().to_string();
+        let ports = if chosen.is_empty() { candidate_ports(last_port) } else { vec![chosen] };
+        if ports.is_empty() {
+            return fail("No RS-232 ports were found.".into(), true);
+        }
+        ports.into_iter().map(|p| (p.clone(), Target::Serial(p, baud))).collect()
+    };
+    let mut error = String::new();
+    for (label, target) in targets {
+        if cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        let mut engine = Engine::new(log_dir);
+        let opened = match &target {
+            Target::Tcp(host, port) => engine.connect_tcp(host, *port),
+            Target::Serial(port, baud) => engine.connect_serial(port, *baud),
+        };
+        let result = opened.map_err(|e| reason(&e)).and_then(|_| wait_for_controller(&engine, cancel));
+        match result {
+            Ok(initial) => return Opened { generation, engine: Some(engine), endpoint: label, initial,
+                                           error: String::new(), retry: true },
+            Err(why) => {
+                error = format!("{} · {}", label, why);
+                engine.disconnect();
+            }
+        }
+    }
+    fail(error, true)
+}
+
+fn wait_for_controller(engine: &Engine, cancel: &AtomicBool) -> Result<Vec<EngineEvent>, String> {
+    let minimum = |hdr: &str| match hdr {
+        "REQ100" => Some(25),
+        "DATA100" => Some(27),
+        "REQ101" => Some(13),
+        _ => None,
+    };
+    let mut events = Vec::new();
+    // give the controller time to speak before sending anything on a COM port
+    for (round, delay) in [1.2f64, 2.2].into_iter().enumerate() {
+        let end = Instant::now() + Duration::from_secs_f64(delay);
+        while !cancel.load(Ordering::SeqCst) && Instant::now() < end {
+            let item = match engine.event_timeout(Duration::from_millis(100)) {
+                Some(item) => item,
+                None => continue,
+            };
+            if let EngineEvent::Lost(why) = &item {
+                return Err(why.clone());
+            }
+            let done = match &item {
+                EngineEvent::Rx { body, hdr, truncated: false } => {
+                    minimum(hdr).map(|m| body.split(',').count() >= m).unwrap_or(false)
+                }
+                _ => false,
+            };
+            events.push(item);
+            if done {
+                return Ok(events);
+            }
+        }
+        if cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        if round == 0 {
+            engine.send_frame(&build("CMD100", &stamped(&["1", "1"]), true), "handshake");
+        }
+    }
+    Err("No KL-TCG reply.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp() -> Temp {
+        let dir = std::env::temp_dir().join(format!("kltcg-test-{}", config::token_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        Temp(dir)
+    }
+
+    fn studio(dir: &Path) -> (Studio, Arc<Mutex<Vec<Value>>>) {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        let out: Outbox = Box::new(move |v| sink.lock().unwrap().push(v));
+        let st = Studio::new(out, Map::new(), dir.join("settings.json"), dir.to_path_buf());
+        (st, events)
+    }
+
+    fn data100(pairs: &[(usize, &str)]) -> String {
+        let mut fields = vec![String::new(); 28];
+        fields[0] = "DATA100".into();
+        for (i, v) in pairs {
+            fields[*i] = v.to_string();
+        }
+        fields.join(",")
+    }
+
+    #[test]
+    fn curve_ignores_the_end_marker_and_can_be_cleared() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        for (a, b) in [("0.000", "0.00"), ("0.200", "2.12"), ("00.000", "000.00")] {
+            app.on_data101(&strings(&["DATA101", a, b]));
+        }
+        assert_eq!(app.curve.iter().copied().collect::<Vec<_>>(), vec![[0.0, 0.0], [0.2, 2.12]]);
+        app.request(&json!({"action": "clear_curve"})).unwrap();
+        assert!(app.curve.is_empty());
+        assert!(!app.curve_active);
+    }
+
+    #[test]
+    fn truncated_result_and_same_count_on_two_controllers() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        app.csv_autosave = false;
+        app.cfg.insert("xml_enabled".into(), json!(false));
+        let mut f = vec![(d100::COUNT, "42"), (d100::STATUS, "OK"), (d100::DEVSN, "ControllerA"), (d100::TORQUE, "3.00")];
+        app.on_rx(&data100(&f), "DATA100", true);
+        assert!(app.records.is_empty());
+        app.on_rx(&data100(&f), "DATA100", false);
+        app.on_rx(&data100(&f), "DATA100", false);
+        f[2] = (d100::DEVSN, "ControllerB");
+        app.on_rx(&data100(&f), "DATA100", false);
+        assert_eq!(app.records.len(), 2);
+        assert_eq!(app.counts[0], 2);
+    }
+
+    fn vendor_fields(count: &str, status: &str, screw: &str, stop: &str) -> Vec<(usize, String)> {
+        use d100::*;
+        [(Y, "2026"), (M, "12"), (D, "01"), (H, "17"), (MI, "47"), (S, "53"), (DEVID, "001"),
+         (TOOLSN, "T00VE00001__________"), (DEVSN, "C00Z-E00001_________"), (COUNT, count), (JOB, "01"),
+         (SEQ, "01"), (PROGUNIT, "01"), (TORQUE, "0005.0200"), (TQUNIT, "2"), (FTIME, "0003.1430"),
+         (FTHREAD, "0013.6"), (SCREW, screw), (STATUS, status), (TOOLSTOP, stop)]
+            .iter().map(|(i, v)| (*i, v.to_string())).collect()
+    }
+
+    fn frame(fields: &[(usize, String)]) -> String {
+        let pairs: Vec<(usize, &str)> = fields.iter().map(|(i, v)| (*i, v.as_str())).collect();
+        data100(&pairs)
+    }
+
+    #[test]
+    fn part_xml_matches_the_vendor_file() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        app.csv_autosave = false;
+        app.cfg.insert("xml_dir".into(), json!(t.0.to_string_lossy()));
+        app.scan("FIC00000001").unwrap();
+        let path = t.0.join("FIC00000001.xml");
+        assert_eq!(app.xml_file_path, path.to_string_lossy());
+        app.on_rx(&frame(&vendor_fields("0000000101", "OKALL", "00/01", "0")), "DATA100", false);
+        let expected = concat!(
+            "<LogEntries>\r\n<LogEntry>\r\n<User>Administrator</User>\r\n",
+            "<Date_Time>2026-12-01 17:47:53</Date_Time>\r\n<Barcode>FIC00000001</Barcode>\r\n",
+            "<Status>OKALL</Status>\r\n<Tool_SN>T00VE00001__________</Tool_SN>\r\n",
+            "<Device_SN>C00Z-E00001_________</Device_SN>\r\n",
+            "<Device_Count>0000000101</Device_Count>\r\n<Job>01</Job>\r\n",
+            "<Sequence>01</Sequence>\r\n<Program_unit>01</Program_unit>\r\n",
+            "<Torque>0005.0200</Torque>\r\n<Torque_unit>2</Torque_unit>\r\n",
+            "<Fastening_time>0003.1430</Fastening_time>\r\n",
+            "<Fastening_thread>0013.6</Fastening_thread>\r\n<Screw_count>00/01</Screw_count>\r\n",
+            "<Tool_Stop_Status>0</Tool_Stop_Status>\r\n</LogEntry>\r\n</LogEntries>");
+        assert_eq!(std::fs::read(&path).unwrap(), expected.as_bytes());
+        assert_eq!(app.get("device_id"), "001");
+
+        app.scan("FIC00000002").unwrap();
+        app.scan("FIC00000001").unwrap();
+        app.on_rx(&frame(&vendor_fields("0000000102", "OKALL", "00/01", "0")), "DATA100", false);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.matches("<LogEntry>").count(), 2);
+        assert!(text.ends_with("</LogEntry>\r\n</LogEntries>"));
+        let xmls: Vec<String> = std::fs::read_dir(&t.0).unwrap().filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".xml")).collect();
+        assert_eq!(xmls, vec!["FIC00000001.xml".to_string()]);
+    }
+
+    #[test]
+    fn multi_screw_part_file_holds_one_count_cycle() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        app.csv_autosave = false;
+        app.cfg.insert("xml_dir".into(), json!(t.0.to_string_lossy()));
+        app.cfg.insert("xml_unassigned".into(), json!(false));
+        app.scan("FIC00000003").unwrap();
+        let mut cycle: Vec<(String, String)> = vec![("OK___".into(), "07/08".into()), ("1NG-F".into(), "07/08".into())];
+        for n in (1..=6).rev() {
+            cycle.push(("OK___".into(), format!("{:02}/08", n)));
+        }
+        cycle.push(("OKALL".into(), "00/08".into()));
+        cycle.push(("OK___".into(), "07/08".into()));
+        for (number, (status, screw)) in cycle.iter().enumerate() {
+            let count = format!("{:010}", 10512 + number);
+            app.on_rx(&frame(&vendor_fields(&count, status, screw, "")), "DATA100", false);
+        }
+        let text = std::fs::read_to_string(t.0.join("FIC00000003.xml")).unwrap();
+        assert_eq!(text.matches("<LogEntry>").count(), 9);
+        assert!(text.contains("<Status>OK___</Status>"));
+        assert!(text.contains("<Status>1NG-F</Status>"));
+        assert!(text.ends_with("<Screw_count>00/08</Screw_count>\r\n<Tool_Stop_Status></Tool_Stop_Status>\r\n</LogEntry>\r\n</LogEntries>"));
+        assert_eq!(app.get("barcode"), "");
+        assert!(app.get("scan_note").contains("scan the next part"));
+        assert_eq!(app.records.len(), 10);
+    }
+
+    #[test]
+    fn only_the_default_link_is_tried_and_bad_setup_stays_quiet() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        for (k, v) in [("conn_mode", json!(LAN)), ("conn_host", json!("")), ("conn_tcpport", json!("")),
+                       ("auto_connect", json!(true))] {
+            app.link_prefs.insert(k.into(), v);
+        }
+        let opened = open_controller(&app.link_prefs.clone(), &AtomicBool::new(false), &app.log_dir.clone(), "", app.link_id);
+        assert!(opened.engine.is_none());
+        assert!(!opened.retry);
+        app.on_opened(opened);
+        assert_eq!(app.state["link"]["status"], "error");
+        assert!(app.state["link"]["text"].as_str().unwrap().contains("Set up the connection"));
+        assert!(app.timers.is_empty());
+    }
+
+    #[test]
+    fn scan_rules() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        app.cfg.insert("xml_enabled".into(), json!(false));
+        assert!(app.scan("fic123").unwrap_err().contains("11 characters"));
+        assert!(app.scan("ABC00000001").unwrap_err().contains("start with FIC"));
+        app.scan(" fic00000009 ").unwrap();
+        assert_eq!(app.get("barcode"), "FIC00000009");
+    }
+
+    #[test]
+    fn job_payloads_split_in_two_halves() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        app.set("job/Seq 01 · Repeat", "2");
+        app.set("job/Seq 26 · Program", "1");
+        let (first, second) = app.js_payloads();
+        assert_eq!(first.len(), 57);
+        assert_eq!(&first[..3], &strings(&["1", "1", "0"])[..]);
+        assert_eq!(first[4], "2");
+        assert_eq!(second[2], "1");
+        assert_eq!(second[3], "1");
+        assert_eq!(first[JS_RETRACT_DIR], "0");
+    }
+}
