@@ -1,0 +1,295 @@
+// KL-TCG Studio 2.0 window: header, the current screen, bottom tabs, toasts and dialogs.
+// Drawn by Slint's software renderer: no browser engine, no GPU driver, no runtime to install.
+
+import { Theme } from "theme.slint";
+import { Store, FieldData, RowData, SeqRow, Fact, LineData, ToastData, ChartLabel, Count, Prefs } from "store.slint";
+import { Icons } from "icons.slint";
+import { Button, Field, Caption } from "widgets.slint";
+import { Header, Tabs, Toasts, DialogFrame, DialogBody, DialogFooter } from "chrome.slint";
+import { LivePage } from "live.slint";
+import { DataLogPage } from "datalog.slint";
+import { TorquePage } from "torque.slint";
+import { ControllerPage } from "controller.slint";
+import { ConnectionPage } from "connection.slint";
+import { ConsolePage } from "console.slint";
+import { PrefsPage } from "prefs.slint";
+
+export { Theme, Store, FieldData, RowData, SeqRow, Fact, LineData, ToastData, ChartLabel, Count, Prefs }
+
+component Page inherits Rectangle {
+    // a screen slides in when it opens
+    opacity: 0;
+    y: 10px;
+    init => {
+        self.opacity = 1;
+        self.y = 0;
+    }
+    animate opacity, y { duration: Theme.t-med; easing: ease-out; }
+}
+
+component Frame inherits Rectangle {
+    in property <string> text;
+    background: Theme.inner;
+    border-width: 1px;
+    border-color: Theme.line-soft;
+    border-radius: Theme.r-md;
+    height: min(t.preferred-height + 1.7 * Theme.rem, 0.5 * Theme.win-height);
+    clip: true;
+    t := Text {
+        x: Theme.rem;
+        y: 0.85 * Theme.rem;
+        width: parent.width - 2 * Theme.rem;
+        text: root.text;
+        font-family: Theme.mono;
+        font-size: 0.86 * Theme.rem;
+        color: Theme.ink;
+        wrap: char-wrap;
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "KL-TCG Studio";
+    preferred-width: 1380px;
+    preferred-height: 900px;
+    min-width: 360px;
+    min-height: 420px;
+    background: Theme.canvas;
+    default-font-family: Theme.font;
+    property <length> w: self.width;
+    property <length> h: self.height;
+    changed w => { Theme.win-width = self.w; }
+    changed h => { Theme.win-height = self.h; }
+    init => {
+        Theme.win-width = self.w;
+        Theme.win-height = self.h;
+        keys.focus();
+    }
+
+    // a new screen: the window keeps the keyboard (the Live scan box takes it back itself)
+    property <string> page: Store.page;
+    changed page => { keys.focus(); }
+
+    property <bool> dialog: Store.modal;
+    changed dialog => {
+        if !dialog {
+            keys.focus();
+            Store.focus-tick += 1;
+        }
+    }
+
+    // sign-in form
+    property <string> account: "Engineer";
+    property <string> password;
+    // password form
+    property <string> pw-account: "Operator";
+    property <string> pw-current;
+    property <string> pw-new;
+    property <string> pw-again;
+    property <string> required: Store.signin-required;
+    changed required => {
+        root.account = required == "operator" ? "Operator" : "Engineer";
+    }
+
+    function submit-sign-in() {
+        Store.signin-open = false;
+        Store.sign-in(root.account.to-lowercase(), root.password);
+        root.password = "";
+    }
+    function cancel-sign-in() {
+        Store.signin-open = false;
+        root.password = "";
+        Store.sign-in("", "");
+    }
+    function answer(ok: bool) {
+        Store.confirm-open = false;
+        Store.answer(ok);
+    }
+    function answer-ask(ok: bool) {
+        let action = Store.ask-action;
+        Store.ask-action = "";
+        if ok { Store.act(action); }
+    }
+    function save-password() {
+        Store.pw-open = false;
+        Store.change-password(root.pw-account.to-lowercase(), root.pw-current, root.pw-new, root.pw-again);
+        root.pw-current = "";
+        root.pw-new = "";
+        root.pw-again = "";
+    }
+
+    // clicking anywhere outside a text box gives the keyboard to the window, so Alt+1..7 and a
+    // scanner keep working
+    keys := FocusScope {
+        focus-on-click: true;
+        // Alt+1..7 switch screens, Escape goes back to Live; a scanner typing anywhere scans
+        capture-key-pressed(e) => {
+            if e.modifiers.alt && !e.modifiers.control && !root.dialog {
+                if e.text == "1" { Store.go("dashboard"); return accept; }
+                if e.text == "2" { Store.go("log"); return accept; }
+                if e.text == "3" { Store.go("torque"); return accept; }
+                if e.text == "4" { Store.go("engineering"); return accept; }
+                if e.text == "5" { Store.go("connection"); return accept; }
+                if e.text == "6" { Store.go("console"); return accept; }
+                if e.text == "7" { Store.go("preferences"); return accept; }
+            }
+            if e.text == Key.Escape && !root.dialog && Store.page != "dashboard" {
+                Store.go("dashboard");
+                return accept;
+            }
+            return reject;
+        }
+        key-pressed(e) => {
+            if root.dialog || e.modifiers.control || e.modifiers.alt || e.modifiers.meta { return reject; }
+            if Store.global-key(e.text) { return accept; }
+            return reject;
+        }
+
+        shell := Rectangle {
+            x: Theme.edge;
+            y: Theme.edge;
+            width: parent.width - 2 * Theme.edge;
+            height: parent.height - 2 * Theme.edge;
+            border-radius: Theme.edge > 0 ? 16px : 0;
+            clip: Theme.edge > 0;
+            background: Theme.canvas;
+            animate background { duration: Theme.t-med; }
+            VerticalLayout {
+                Header { }
+                Rectangle {
+                    vertical-stretch: 1;
+                    if Store.page == "dashboard": Page { LivePage { } }
+                    if Store.page == "log": Page { DataLogPage { } }
+                    if Store.page == "torque": Page { TorquePage { } }
+                    if Store.page == "engineering": Page { ControllerPage { } }
+                    if Store.page == "connection": Page { ConnectionPage { } }
+                    if Store.page == "console": Page { ConsolePage { } }
+                    if Store.page == "preferences": Page { PrefsPage { } }
+                }
+                Tabs { }
+            }
+        }
+
+        Toasts {
+            x: parent.width - self.width - Theme.edge - Theme.rem;
+            y: Theme.edge + 4.2 * Theme.rem;
+        }
+
+        if Store.signin-open: DialogFrame {
+            title: "Sign in";
+            icon: Icons.lock;
+            panel-width: 25 * Theme.rem;
+            close => { root.cancel-sign-in(); }
+            init => {
+                root.account = Store.signin-required == "operator" ? "Operator" : "Engineer";
+                root.password = "";
+                pw.focus-input();
+            }
+            // focus again once the dialog is laid out
+            Timer {
+                interval: 150ms;
+                running: true;
+                triggered => {
+                    self.running = false;
+                    pw.focus-input();
+                }
+            }
+            DialogBody {
+                if Store.signin-required != "": Caption {
+                    text: "This page needs the " + (Store.signin-required == "operator" ? "Operator" : "Engineer") + " account.";
+                }
+                Field {
+                    label: "Account";
+                    value <=> root.account;
+                    choices: Store.signin-required == "engineer" ? ["Engineer"] : ["Operator", "Engineer"];
+                }
+                pw := Field {
+                    label: "Password";
+                    password: true;
+                    value <=> root.password;
+                    accepted => { root.submit-sign-in(); }
+                }
+            }
+            DialogFooter {
+                Button { variant: "ghost"; text: "Cancel"; clicked => { root.cancel-sign-in(); } }
+                Button { variant: "accent"; icon: Icons.unlock; text: "Sign in"; clicked => { root.submit-sign-in(); } }
+            }
+        }
+
+        if Store.confirm-open: DialogFrame {
+            title: Store.confirm-title;
+            icon: Icons.write;
+            tone: "warning";
+            panel-width: 40 * Theme.rem;
+            close => { root.answer(false); }
+            DialogBody {
+                Frame { text: Store.confirm-text; }
+            }
+            DialogFooter {
+                Button { variant: "ghost"; text: "Cancel"; clicked => { root.answer(false); } }
+                Button { variant: "accent"; icon: Icons.send; text: "Send"; clicked => { root.answer(true); } }
+            }
+        }
+
+        if Store.ask-action != "": DialogFrame {
+            property <bool> reset: Store.ask-action == "reset";
+            title: self.reset ? "Reset counters?" : "Clear the data log?";
+            icon: self.reset ? Icons.reset : Icons.clear;
+            tone: "danger";
+            close => { root.answer-ask(false); }
+            DialogBody {
+                Caption {
+                    text: Store.ask-action == "reset" ? "OK, NG and OK ALL go back to 0. Saved results stay in the results log." : "The view is emptied. Files already saved on disk stay.";
+                }
+            }
+            DialogFooter {
+                Button { variant: "ghost"; text: "Cancel"; clicked => { root.answer-ask(false); } }
+                Button {
+                    variant: "danger";
+                    icon: Store.ask-action == "reset" ? Icons.reset : Icons.clear;
+                    text: Store.ask-action == "reset" ? "Reset" : "Clear";
+                    clicked => { root.answer-ask(true); }
+                }
+            }
+        }
+
+        if Store.pw-open: DialogFrame {
+            title: "Change password";
+            icon: Icons.password;
+            panel-width: 26 * Theme.rem;
+            close => { Store.pw-open = false; }
+            init => {
+                root.pw-account = "Operator";
+                root.pw-current = "";
+                root.pw-new = "";
+                root.pw-again = "";
+            }
+            DialogBody {
+                Field {
+                    label: "Account";
+                    value <=> root.pw-account;
+                    choices: ["Operator", "Engineer"];
+                }
+                if root.pw-account == "Engineer": Field {
+                    label: "Current engineer password";
+                    password: true;
+                    value <=> root.pw-current;
+                }
+                Field {
+                    label: "New password";
+                    password: true;
+                    value <=> root.pw-new;
+                }
+                Field {
+                    label: "Confirm new password";
+                    password: true;
+                    value <=> root.pw-again;
+                    accepted => { root.save-password(); }
+                }
+            }
+            DialogFooter {
+                Button { variant: "ghost"; text: "Cancel"; clicked => { Store.pw-open = false; } }
+                Button { variant: "accent"; icon: Icons.save; text: "Save"; clicked => { root.save-password(); } }
+            }
+        }
+    }
+}

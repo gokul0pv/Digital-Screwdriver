@@ -1,0 +1,269 @@
+// The screwdriver, side view: turns while a tightening runs, drives the screw into the part and
+// stops with the result. Drawn in the 260 x 360 units of the original drawing (y from -30);
+// src/gui.rs moves it (sink, lift, knurl, threads, arrow, glow).
+
+import { Theme } from "theme.slint";
+import { Store } from "store.slint";
+
+component Bar inherits Rectangle {
+    // a stroked line with round ends, vertical
+    in property <length> u;
+    in property <float> x1;
+    in property <float> y1;
+    in property <float> y2;
+    in property <float> w;
+    x: (x1 - w / 2) * u;
+    y: (y1 + 30 - w / 2) * u;
+    width: w * u;
+    height: (y2 - y1 + w) * u;
+    border-radius: self.width / 2;
+}
+
+export component Driver inherits Rectangle {
+    property <bool> dark: Theme.dark;
+    property <color> metal: dark ? #6f7c90 : #c7ced9;
+    property <color> metal2: dark ? #3c4656 : #8e99aa;
+    property <color> body: dark ? #2a3a58 : #24324a;
+    property <color> body2: dark ? #3b5280 : #33476b;
+    property <color> plate: dark ? #202836 : #dfe4ec;
+    property <color> plate2: dark ? #323d4f : #b9c2cf;
+    property <color> hatch: dark ? #2b3545 : #c7ced9;
+    property <color> tone: Theme.solid(Store.drv-kind);
+    property <brush> cyl: @linear-gradient(90deg, metal2 0%, metal 45%, metal2 100%);
+    property <string> phase: Store.drv-phase;
+    property <float> sink: Store.drv-sink;
+    property <float> dy: Store.drv-sink - Store.drv-lift;
+
+    min-height: 7 * Theme.rem;
+
+    VerticalLayout {
+        spacing: 0.3 * Theme.rem;
+        art := Rectangle {
+            vertical-stretch: 1;
+            property <length> u: min(self.width / 260, self.height / 360);
+            canvas := Rectangle {
+                width: 260 * art.u;
+                height: 360 * art.u;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                property <length> u: art.u;
+
+                // the screw, above the part only
+                Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: 282 * canvas.u;
+                    clip: true;
+                    Rectangle {
+                        x: 119 * canvas.u;
+                        y: (230 + root.sink) * canvas.u;
+                        width: 22 * canvas.u;
+                        height: 120 * canvas.u;
+                        background: root.cyl;
+                        clip: true;
+                        Path {
+                            width: 100%;
+                            height: 100%;
+                            viewbox-width: 22;
+                            viewbox-height: 120;
+                            fit: fill;
+                            commands: Store.drv-threads;
+                            stroke: root.metal2;
+                            stroke-width: 2.2 * canvas.u;
+                        }
+                    }
+                    Rectangle {
+                        x: 106 * canvas.u;
+                        y: (218 + root.sink) * canvas.u;
+                        width: 48 * canvas.u;
+                        height: 14 * canvas.u;
+                        border-radius: 5 * canvas.u;
+                        background: root.cyl;
+                        border-width: 1px;
+                        border-color: root.metal2;
+                    }
+                }
+
+                // the result ring
+                if Store.drv-glow >= 0: Rectangle {
+                    property <float> e: 1 - pow(1 - Store.drv-glow, 3);
+                    property <float> r: 34 * (0.7 + 0.45 * e);
+                    x: (130 - r) * canvas.u;
+                    y: (226 + root.sink - r) * canvas.u;
+                    width: 2 * r * canvas.u;
+                    height: self.width;
+                    border-radius: self.width / 2;
+                    border-width: 3.5 * canvas.u;
+                    border-color: root.tone;
+                    opacity: 1 - 0.65 * e;
+                }
+
+                // the part
+                Rectangle {
+                    x: 14 * canvas.u;
+                    y: 292 * canvas.u;
+                    width: 232 * canvas.u;
+                    height: 60 * canvas.u;
+                    border-radius: 10 * canvas.u;
+                    background: root.plate;
+                    border-width: 1px;
+                    border-color: root.plate2;
+                    clip: true;
+                    Path {
+                        width: 100%;
+                        height: 100%;
+                        viewbox-width: 232;
+                        viewbox-height: 60;
+                        fit: fill;
+                        clip: true;
+                        opacity: 0.6;
+                        commands: "M-60.0 60L0.0 0M-48.7 60L11.3 0M-37.4 60L22.6 0M-26.1 60L33.9 0M-14.7 60L45.3 0M-3.4 60L56.6 0M7.9 60L67.9 0M19.2 60L79.2 0M30.5 60L90.5 0M41.8 60L101.8 0M53.1 60L113.1 0M64.5 60L124.5 0M75.8 60L135.8 0M87.1 60L147.1 0M98.4 60L158.4 0M109.7 60L169.7 0M121.0 60L181.0 0M132.3 60L192.3 0M143.6 60L203.6 0M155.0 60L215.0 0M166.3 60L226.3 0M177.6 60L237.6 0M188.9 60L248.9 0M200.2 60L260.2 0M211.5 60L271.5 0M222.8 60L282.8 0M234.2 60L294.2 0";
+                        stroke: root.hatch;
+                        stroke-width: 3 * canvas.u;
+                    }
+                }
+                Rectangle {
+                    x: 14 * canvas.u;
+                    y: 280 * canvas.u;
+                    width: 232 * canvas.u;
+                    height: 14 * canvas.u;
+                    border-radius: 5 * canvas.u;
+                    background: root.plate2;
+                }
+
+                // the tool
+                Rectangle {
+                    x: 0;
+                    y: root.dy * canvas.u;
+                    width: parent.width;
+                    height: parent.height;
+                    Rectangle {
+                        x: 84 * canvas.u;
+                        y: 0;
+                        width: 92 * canvas.u;
+                        height: 150 * canvas.u;
+                        border-radius: 22 * canvas.u;
+                        background: root.body;
+                    }
+                    Rectangle {
+                        x: 84 * canvas.u;
+                        y: 50 * canvas.u;
+                        width: 92 * canvas.u;
+                        height: 22 * canvas.u;
+                        background: root.body2;
+                    }
+                    Bar { u: canvas.u; x1: 102; y1: 62; y2: 104; w: 4; background: root.body2; }
+                    Bar { u: canvas.u; x1: 118; y1: 62; y2: 104; w: 4; background: root.body2; }
+                    Bar { u: canvas.u; x1: 142; y1: 62; y2: 104; w: 4; background: root.body2; }
+                    Bar { u: canvas.u; x1: 158; y1: 62; y2: 104; w: 4; background: root.body2; }
+                    // status light
+                    Rectangle {
+                        x: 121 * canvas.u;
+                        y: 21 * canvas.u;
+                        width: 18 * canvas.u;
+                        height: self.width;
+                        border-radius: self.width / 2;
+                        background: root.phase == "run" ? Theme.accent : root.phase == "done" ? root.tone : root.body2;
+                        opacity: root.phase == "run" && Theme.motion ? (mod(Theme.clock / 1ms, 500) < 250 ? 1 : 0.55) : 1;
+                        animate background { duration: Theme.t-med; }
+                    }
+                    // chuck with its knurl
+                    Rectangle {
+                        x: 108 * canvas.u;
+                        y: 152 * canvas.u;
+                        width: 44 * canvas.u;
+                        height: 38 * canvas.u;
+                        border-radius: 6 * canvas.u;
+                        background: root.cyl;
+                        clip: true;
+                        Path {
+                            width: 100%;
+                            height: 100%;
+                            viewbox-width: 44;
+                            viewbox-height: 38;
+                            fit: fill;
+                            commands: Store.drv-knurl;
+                            stroke: root.metal2;
+                            stroke-width: 2.5 * canvas.u;
+                        }
+                    }
+                    Rectangle {
+                        x: 124 * canvas.u;
+                        y: 190 * canvas.u;
+                        width: 12 * canvas.u;
+                        height: 28 * canvas.u;
+                        background: root.cyl;
+                        border-width: 1px;
+                        border-color: root.metal2;
+                    }
+                    Path {
+                        width: 100%;
+                        height: 100%;
+                        viewbox-x: 0;
+                        viewbox-y: -30;
+                        viewbox-width: 260;
+                        viewbox-height: 360;
+                        fit: fill;
+                        commands: "M124 188 L130 197 L136 188 Z";
+                        fill: root.metal2;
+                    }
+                    if root.phase == "run": Path {
+                        width: 100%;
+                        height: 100%;
+                        viewbox-x: 0;
+                        viewbox-y: -30;
+                        viewbox-width: 260;
+                        viewbox-height: 360;
+                        fit: fill;
+                        commands: Store.drv-arrow + " M 160 162 L 166 168 L 158 172";
+                        stroke: Theme.accent;
+                        stroke-width: max(1.2px, 2.4 * canvas.u);
+                        stroke-line-cap: round;
+                        stroke-line-join: round;
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 0.6 * Theme.rem;
+            HorizontalLayout {
+                spacing: 0.3 * Theme.rem;
+                alignment: start;
+                Text {
+                    text: Store.drv-value;
+                    color: Theme.ink;
+                    font-size: 1.35 * Theme.rem;
+                    font-weight: 650;
+                    vertical-alignment: bottom;
+                }
+                VerticalLayout {
+                    padding-bottom: 0.21 * 0.55 * Theme.rem;
+                    Text {
+                        text: Store.unit;
+                        color: Theme.subtle;
+                        font-size: 0.8 * Theme.rem;
+                        vertical-alignment: bottom;
+                    }
+                }
+            }
+            chip := Rectangle {
+                property <bool> solid: root.phase == "done" && Store.drv-kind != "neutral";
+                horizontal-stretch: 0;
+                y: (parent.height - self.height) / 2;
+                width: chip-text.preferred-width + 1.2 * Theme.rem;
+                height: chip-text.preferred-height + 0.4 * Theme.rem;
+                border-radius: Theme.r-sm;
+                background: root.phase == "run" ? Theme.blue-tint : self.solid ? root.tone : Theme.inner;
+                border-width: 1px;
+                border-color: root.phase == "run" || self.solid ? transparent : Theme.line;
+                chip-text := Text {
+                    text: Store.drv-chip;
+                    color: root.phase == "run" ? Theme.blue : chip.solid ? #ffffff : Theme.subtle;
+                    font-size: 0.78 * Theme.rem;
+                    font-weight: 700;
+                }
+            }
+        }
+    }
+}

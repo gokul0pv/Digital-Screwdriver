@@ -1,12 +1,9 @@
-//! Embeds the built web interface and, on Windows, the icon and manifest resources.
+//! Compiles the Slint interface and, on Windows, embeds the icon and manifest resources.
 
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-const PLACEHOLDER: &str = "<!doctype html><meta charset=utf-8><title>KL-TCG Studio</title>\
-<body style=\"font:16px system-ui;padding:40px\">The interface is not built. Run <code>npm run build</code> in v2/ui.";
 
 const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
@@ -35,11 +32,9 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 fn main() {
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let ui = root.join("ui").join("dist").join("index.html");
-    println!("cargo:rerun-if-changed={}", ui.display());
     println!("cargo:rerun-if-changed=assets/studio.ico");
-    let html = fs::read_to_string(&ui).unwrap_or_else(|_| PLACEHOLDER.to_string());
-    fs::write(out.join("ui.html"), html).unwrap();
+    let config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
+    slint_build::compile_with_config("slint/app.slint", config).expect("Slint interface");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let ico = root.join("assets").join("studio.ico");

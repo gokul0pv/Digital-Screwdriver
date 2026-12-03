@@ -1,0 +1,149 @@
+// Torque setup: the running step's set torque, limits and speed.
+
+import { Theme } from "theme.slint";
+import { Store } from "store.slint";
+import { Icons } from "icons.slint";
+import { Icon, Button, Card, Note, PageTitle, Caption, ScrollBar } from "widgets.slint";
+import { FieldGrid } from "forms.slint";
+
+export component TorquePage inherits Rectangle {
+    fl := Flickable {
+        interactive: false;
+        content-height: col.preferred-height;
+        col := VerticalLayout {
+            width: fl.width;
+            padding-top: Theme.pad;
+            padding-bottom: 1.4 * Theme.pad;
+            padding-left: max(clamp(0.02 * Theme.win-width, 0.75 * Theme.rem, 1.75 * Theme.rem), (fl.width - 62 * Theme.rem) / 2);
+            padding-right: self.padding-left;
+            spacing: Theme.gap;
+            PageTitle {
+                title: "Torque setup";
+                sub: "Change the set torque, limits and speed of the step the controller is running now.";
+            }
+            Card {
+                background: Theme.pink-tint;
+                border-color: Theme.pink.mix(Theme.line, 0.3);
+                HorizontalLayout {
+                    padding: Theme.pad;
+                    spacing: 0.9 * Theme.rem;
+                    Rectangle {
+                        width: 3 * Theme.rem;
+                        height: self.width;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: Theme.r-lg;
+                        background: Theme.pink-icon;
+                        Icon {
+                            path: Icons.torque-setup;
+                            size: 1.6 * Theme.rem;
+                            color: #ffffff;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Caption { text: "Running step"; }
+                        Text {
+                            text: Store.torque-target == "" ? "Not loaded yet" : Store.torque-target;
+                            color: Theme.ink;
+                            font-size: 1.15 * Theme.rem;
+                            font-weight: 650;
+                            wrap: word-wrap;
+                        }
+                    }
+                    Button {
+                        y: (parent.height - self.height) / 2;
+                        variant: "accent";
+                        size: "lg";
+                        icon: Icons.read;
+                        text: "Load from controller";
+                        enabled: Store.online;
+                        clicked => { Store.read-form("torque"); }
+                    }
+                }
+            }
+            Note {
+                text: Store.torque-note;
+                tone: Store.torque-note-tone;
+            }
+            Card {
+                VerticalLayout {
+                    padding: Theme.pad;
+                    spacing: 0;
+                    FieldGrid {
+                        fields: Store.torque-fields;
+                        min-col: 13 * Theme.rem;
+                    }
+                    if Store.band-shown: HorizontalLayout {
+                        padding-top: 1.1 * Theme.rem;
+                        spacing: 0.6 * Theme.rem;
+                        Text { text: "LO"; color: Theme.subtle; font-size: 0.78 * Theme.rem; font-weight: 700; vertical-alignment: center; }
+                        track := Rectangle {
+                            horizontal-stretch: 1;
+                            height: 0.5 * Theme.rem;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: self.height / 2;
+                            background: @linear-gradient(90deg, Theme.amber-tint 0%, Theme.green-tint 30%, Theme.green-tint 70%, Theme.amber-tint 100%);
+                            border-width: 1px;
+                            border-color: Theme.line-soft;
+                            Rectangle {
+                                width: 1.05 * Theme.rem;
+                                height: self.width;
+                                x: track.width * Store.band-pos - self.width / 2;
+                                y: (track.height - self.height) / 2;
+                                border-radius: self.width / 2;
+                                border-width: 3px;
+                                border-color: Theme.surface;
+                                background: Store.band-ok ? Theme.green : Theme.red;
+                                animate x { duration: Theme.t-slow; easing: ease-out-back; }
+                                animate background { duration: Theme.t-med; }
+                            }
+                        }
+                        Text { text: "HI"; color: Theme.subtle; font-size: 0.78 * Theme.rem; font-weight: 700; vertical-alignment: center; }
+                    }
+                    HorizontalLayout {
+                        padding-top: 1.2 * Theme.rem;
+                        spacing: 0.55 * Theme.rem;
+                        alignment: start;
+                        Button {
+                            variant: "accent";
+                            icon: Icons.write;
+                            text: "Write to controller";
+                            enabled: Store.online;
+                            clicked => { Store.write-form("torque"); }
+                        }
+                        Button {
+                            icon: Icons.save;
+                            text: "Save profile";
+                            clicked => { Store.save-profile("torque", "Torque setup"); }
+                        }
+                        Button {
+                            icon: Icons.load;
+                            text: "Load profile";
+                            clicked => { Store.load-profile("torque"); }
+                        }
+                    }
+                }
+            }
+            if Store.tool-limits != "": HorizontalLayout {
+                spacing: 0.4 * Theme.rem;
+                Icon {
+                    path: Icons.limits;
+                    size: Theme.rem;
+                    color: Theme.subtle;
+                }
+                Caption {
+                    vertical-alignment: center;
+                    text: "Tool limits: " + Store.tool-limits;
+                }
+            }
+        }
+    }
+    ScrollBar {
+        x: parent.width - self.width;
+        height: parent.height;
+        content-y: fl.content-y;
+        content-height: fl.content-height;
+        visible-height: fl.height;
+    }
+}

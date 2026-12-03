@@ -12,7 +12,7 @@ mod engine;
 mod protocol;
 mod record;
 mod service;
-mod window;
+mod gui;
 
 use std::io::{BufRead, Write};
 
@@ -36,7 +36,7 @@ struct Args {
 }
 
 fn fail(message: &str) -> ! {
-    window::message_box("KL-TCG Studio", &format!("{}\n\n{}", message, HELP));
+    gui::message_box("KL-TCG Studio", &format!("{}\n\n{}", message, HELP));
     eprintln!("error: {}\n\n{}", message, HELP);
     std::process::exit(2);
 }
@@ -55,7 +55,7 @@ fn parse_args() -> Args {
             .unwrap_or_else(|| fail(&format!("{} needs {}", name, what)));
         match name.as_str() {
             "--help" | "-h" | "/?" => {
-                window::message_box("KL-TCG Studio", HELP);
+                gui::message_box("KL-TCG Studio", HELP);
                 println!("{}", HELP);
                 std::process::exit(0);
             }
@@ -136,6 +136,6 @@ fn main() {
     if args.stdio {
         run_stdio(args.overrides);
     } else {
-        window::run(args.overrides);
+        gui::run(args.overrides);
     }
 }

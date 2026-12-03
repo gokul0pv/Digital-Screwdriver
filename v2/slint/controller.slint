@@ -1,0 +1,292 @@
+// Controller: device info and the controller's parameter forms (read, edit, write).
+
+import { Theme } from "theme.slint";
+import { Store, FieldData, SeqRow } from "store.slint";
+import { Icons } from "icons.slint";
+import { Icon, Button, Card, Note, PageTitle, Caption, Segmented, SegOption, TextBox, Field, SectionTitle, ScrollBar } from "widgets.slint";
+import { FieldGrid } from "forms.slint";
+
+component SeqTable inherits VerticalLayout {
+    in property <[SeqRow]> rows;
+    in property <int> first;
+    spacing: 0.2 * Theme.rem;
+    HorizontalLayout {
+        spacing: 0.5 * Theme.rem;
+        Text { width: 3 * Theme.rem; text: "Seq"; color: Theme.subtle; font-size: 0.82 * Theme.rem; font-weight: 700; }
+        Text { horizontal-stretch: 1; text: "Program"; color: Theme.subtle; font-size: 0.82 * Theme.rem; font-weight: 700; }
+        Text { horizontal-stretch: 1; text: "Repeat"; color: Theme.subtle; font-size: 0.82 * Theme.rem; font-weight: 700; }
+    }
+    for s[i] in root.rows: Rectangle {
+        property <bool> used: s.program != "0";
+        height: 2.3 * Theme.rem;
+        border-radius: Theme.r-sm;
+        background: used ? Theme.blue-tint.with-alpha(0.6) : transparent;
+        HorizontalLayout {
+            spacing: 0.5 * Theme.rem;
+            padding-left: 0.3 * Theme.rem;
+            padding-right: 0.3 * Theme.rem;
+            padding-top: 0.15 * Theme.rem;
+            padding-bottom: 0.15 * Theme.rem;
+            Text { width: 2.7 * Theme.rem; text: s.n; color: Theme.ink; font-size: 0.9 * Theme.rem; vertical-alignment: center; }
+            TextBox {
+                horizontal-stretch: 1;
+                min-height: 2 * Theme.rem;
+                font-size: 0.9 * Theme.rem;
+                value <=> s.program;
+                edited(v) => { Store.seq-edited(root.first + i, "Program", v); }
+            }
+            TextBox {
+                horizontal-stretch: 1;
+                min-height: 2 * Theme.rem;
+                font-size: 0.9 * Theme.rem;
+                value <=> s.repeat;
+                edited(v) => { Store.seq-edited(root.first + i, "Repeat", v); }
+            }
+        }
+    }
+}
+
+component FormSection inherits VerticalLayout {
+    in property <string> form;
+    in property <string> about;
+    in property <string> note;
+    in property <string> tone;
+    in property <[FieldData]> index;
+    in property <[FieldData]> main;
+    in property <[FieldData]> slots;
+    in property <bool> profiles;
+    in property <string> profile-title;
+    property <bool> raw-open;
+    spacing: Theme.gap;
+    Card {
+        VerticalLayout {
+            padding: Theme.pad;
+            spacing: Theme.gap;
+            Caption { text: root.about; }
+            HorizontalLayout {
+                spacing: 0.55 * Theme.rem;
+                alignment: start;
+                for f in root.index: Field {
+                    width: 10 * Theme.rem;
+                    label: f.title;
+                    value <=> f.value;
+                    edited(v) => { Store.field-edited(f.form, f.label, v); }
+                }
+                HorizontalLayout {
+                    spacing: 0.55 * Theme.rem;
+                    alignment: start;
+                    Button {
+                        y: parent.height - self.height;
+                        variant: "accent";
+                        icon: Icons.read;
+                        text: "Read from controller";
+                        enabled: Store.online;
+                        clicked => { Store.read-form(root.form); }
+                    }
+                    Button {
+                        y: parent.height - self.height;
+                        icon: Icons.write;
+                        text: "Write to controller";
+                        enabled: Store.online;
+                        clicked => { Store.write-form(root.form); }
+                    }
+                    if root.profiles: Button {
+                        y: parent.height - self.height;
+                        variant: "ghost";
+                        icon: Icons.save;
+                        text: "Save profile";
+                        clicked => { Store.save-profile(root.form, root.profile-title); }
+                    }
+                    if root.profiles: Button {
+                        y: parent.height - self.height;
+                        variant: "ghost";
+                        icon: Icons.load;
+                        text: "Load profile";
+                        clicked => { Store.load-profile(root.form); }
+                    }
+                }
+            }
+            Note {
+                text: root.note;
+                tone: root.tone;
+            }
+            if root.form == "step" && Store.step-unit-note != "": Caption { text: Store.step-unit-note; }
+        }
+    }
+    if root.form == "job": Card {
+        VerticalLayout {
+            padding: Theme.pad;
+            FieldGrid { fields: root.main; }
+        }
+    }
+    if root.form == "job": Card {
+        HorizontalLayout {
+            padding: Theme.pad;
+            spacing: 1.5 * Theme.rem;
+            SeqTable { horizontal-stretch: 1; rows: Store.job-seqs-a; first: 0; }
+            SeqTable { horizontal-stretch: 1; rows: Store.job-seqs-b; first: 25; }
+        }
+    }
+    if root.form != "job": Card {
+        VerticalLayout {
+            padding: Theme.pad;
+            FieldGrid { fields: root.main; }
+        }
+    }
+    if root.form != "job" && root.slots.length > 0: Card {
+        VerticalLayout {
+            padding: Theme.pad;
+            spacing: Theme.gap;
+            Rectangle {
+                height: head.preferred-height;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.raw-open = !root.raw-open; }
+                }
+                head := HorizontalLayout {
+                    spacing: 0.6 * Theme.rem;
+                    alignment: start;
+                    Icon {
+                        path: root.raw-open ? Icons.chevron-down : Icons.chevron;
+                        size: 1.1 * Theme.rem;
+                        color: Theme.subtle;
+                    }
+                    SectionTitle { text: "Raw controller fields"; }
+                    Caption {
+                        vertical-alignment: center;
+                        text: "Every write slot, as read from the controller";
+                        wrap: no-wrap;
+                        overflow: elide;
+                    }
+                }
+            }
+            if root.raw-open: FieldGrid {
+                fields: root.slots;
+                mono: true;
+            }
+        }
+    }
+}
+
+export component ControllerPage inherits Rectangle {
+    in-out property <string> section: "device";
+    fl := Flickable {
+        interactive: false;
+        content-height: col.preferred-height;
+        col := VerticalLayout {
+            width: fl.width;
+            padding-top: Theme.pad;
+            padding-bottom: 1.4 * Theme.pad;
+            padding-left: max(clamp(0.02 * Theme.win-width, 0.75 * Theme.rem, 1.75 * Theme.rem), (fl.width - 72 * Theme.rem) / 2);
+            padding-right: self.padding-left;
+            spacing: Theme.gap;
+            PageTitle {
+                title: "Controller";
+                sub: "Read, edit and write the controller's parameters. Every write is checked before it is sent and asks for confirmation.";
+            }
+            HorizontalLayout {
+                alignment: start;
+                Segmented {
+                    item-width: min(9.5 * Theme.rem, (fl.width - 4 * Theme.rem) / 5);
+                    value <=> root.section;
+                    options: [
+                        { value: "device", label: "Device info", icon: Icons.info },
+                        { value: "controller", label: "Settings", icon: Icons.preferences },
+                        { value: "step", label: "Tightening step", icon: Icons.set-torque },
+                        { value: "program", label: "Program", icon: Icons.torque-setup },
+                        { value: "job", label: "Job sequence", icon: Icons.screw-count },
+                    ];
+                }
+            }
+            if root.section == "device": VerticalLayout {
+                spacing: Theme.gap;
+                Card {
+                    VerticalLayout {
+                        padding: Theme.pad;
+                        grid := Rectangle {
+                            property <int> cols: max(1, floor(self.width / (14 * Theme.rem)));
+                            property <length> cw: self.width / cols;
+                            property <length> rh: 3.4 * Theme.rem;
+                            height: ceil(Store.device.length / cols) * rh;
+                            for d[i] in Store.device: VerticalLayout {
+                                x: mod(i, grid.cols) * grid.cw;
+                                y: floor(i / grid.cols) * grid.rh;
+                                width: grid.cw - Theme.rem;
+                                height: grid.rh;
+                                alignment: start;
+                                spacing: 0.15 * Theme.rem;
+                                Caption { text: d.name; wrap: no-wrap; overflow: elide; }
+                                Text {
+                                    text: d.value == "" ? "—" : d.value;
+                                    color: Theme.ink;
+                                    font-size: 1.05 * Theme.rem;
+                                    font-weight: 650;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 0.75 * Theme.rem;
+                    alignment: start;
+                    Button {
+                        icon: Icons.limits;
+                        text: "Read tool limits";
+                        enabled: Store.online;
+                        clicked => { Store.read-limits(); }
+                    }
+                    Caption {
+                        vertical-alignment: center;
+                        text: Store.tool-limits == "" ? "Tool limits have not been read." : Store.tool-limits;
+                    }
+                }
+            }
+            if root.section == "controller": FormSection {
+                form: "controller";
+                about: "Read the current settings before writing. Output Select controls the controller's output mode.";
+                note: Store.controller-note;
+                tone: Store.controller-note-tone;
+                main: Store.controller-main;
+                slots: Store.controller-slots;
+            }
+            if root.section == "step": FormSection {
+                form: "step";
+                about: "Read the step you want to edit. Torque values use the controller's current unit.";
+                note: Store.step-note;
+                tone: Store.step-note-tone;
+                index: Store.step-index;
+                main: Store.step-main;
+                slots: Store.step-slots;
+                profiles: true;
+                profile-title: "Tightening step";
+            }
+            if root.section == "program": FormSection {
+                form: "program";
+                about: "Read the program first: a write carries the controller's calibration formula back unchanged.";
+                note: Store.program-note;
+                tone: Store.program-note-tone;
+                index: Store.program-index;
+                main: Store.program-main;
+                slots: Store.program-slots;
+                profiles: true;
+                profile-title: "Program";
+            }
+            if root.section == "job": FormSection {
+                form: "job";
+                about: "Read the job to load all 50 program and repeat pairs, then write both halves.";
+                note: Store.job-note;
+                tone: Store.job-note-tone;
+                index: Store.job-index;
+                main: Store.job-main;
+            }
+        }
+    }
+    ScrollBar {
+        x: parent.width - self.width;
+        height: parent.height;
+        content-y: fl.content-y;
+        content-height: fl.content-height;
+        visible-height: fl.height;
+    }
+}

@@ -2,7 +2,7 @@
 name = "kltcg-studio"
 version = "2.0.0"
 edition = "2021"
-description = "KL-TCG Studio 2.0: Rust controller service with a WebView2 interface"
+description = "KL-TCG Studio 2.0: Rust controller service with a native Slint interface"
 license = "MIT"
 
 [[bin]]
@@ -15,10 +15,12 @@ sha2 = "0.10"
 getrandom = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 serialport = { version = "4", default-features = false }
-tao = "0.30"
-wry = "0.47"
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "software-renderer-systemfonts", "unstable-winit-030", "raw-window-handle-06"] }
 rfd = "0.15"
 raw-window-handle = "0.6"
+
+[build-dependencies]
+slint-build = "=1.19.1"
 
 [profile.release]
 opt-level = "s"

@@ -1,21 +1,26 @@
 # KL-TCG Studio 2.0
 
-The 2.0 station app: the controller service rewritten in Rust and a new control-room interface,
-shipped as one `KltcgStudio.exe` (about 1.5 MB). It needs no Python and no .NET.
+The 2.0 station app: the controller service rewritten in Rust and a control-room interface,
+shipped as one `KltcgStudio.exe` (about 12.6 MB). It needs nothing else on the PC: no Python, no
+.NET, no WebView2, no graphics driver. Copy the exe to a station and run it.
+
+The window is native: [Slint](https://slint.dev) with its software renderer, so every pixel is
+drawn by the CPU into a plain Windows window. It works on any Windows 10/11 PC, including ones
+without the Edge WebView2 runtime, with a basic display adapter, or over Remote Desktop.
 
 | | 1.x | 2.0 |
 |---|---|---|
-| Install size | 232 MB (embedded Python + .NET WinUI) | 1.5 MB, one exe |
-| Window up after start | 0.5 s | 0.5 s |
+| Install size | 232 MB (embedded Python + .NET WinUI) | 12.6 MB, one exe |
+| Needs on the PC | nothing (bundled) | nothing |
 | Controller service | Python, about 13 MB RAM | Rust, about 5 MB RAM |
-| Whole app RAM (1366×728 window) | about 195 MB | about 400 MB (WebView2 engine) |
+| Whole app RAM | about 195 MB | about 48 MB |
 
-2.0 renders through the Microsoft Edge WebView2 runtime, which is part of Windows 10/11. That
-engine is where the extra RAM goes. The interface was chosen with that known.
+CPU while the simulator tightens every 4 s, Live screen open: about 2.7 % of one core with
+animations off. With them on, about 15 % on a 2× scaled 1380×900 window, which is four times the
+pixels of a 1366×768 station screen. Settings › Appearance › Animations turns them off on very
+slow PCs.
 
 ## Screenshots
-
-![Live screen: the screwdriver turns while the controller tightens](docs/concepts/real-app.gif)
 
 | Live, dark | Live, light |
 |---|---|
@@ -27,7 +32,7 @@ engine is where the extra RAM goes. The interface was chosen with that known.
 | **Frames** | **Settings** |
 | ![Frames](docs/screenshots/console.png) | ![Settings](docs/screenshots/preferences.png) |
 
-Taken at 1380×900 from the built-in demo controller (`ui\dist\index.html`).
+Taken at 1366×768 against `..\simulator.py`.
 
 ## What is the same
 
@@ -63,22 +68,21 @@ dist\KltcgStudio.exe --stdio                 rem service only, JSON lines on std
 ```
 
 Without a controller: `python ..\simulator.py` and then `KltcgStudio.exe --tcp 127.0.0.1:7001`.
-Opening `ui\dist\index.html` in a browser plays a built-in demo controller
-(`?theme=dark&role=engineer&page=log`).
-
-`KLTCG_BROWSER_ARGS=--disable-gpu` works around a broken graphics driver.
 
 ## Build
 
-`build.bat` builds the interface (Svelte 5 + Vite, embedded into the exe as one page) and then
-the Rust exe. The result is `dist\KltcgStudio.exe`.
+`build.bat` builds `dist\KltcgStudio.exe` (Rust, GNU toolchain; the `.slint` files are compiled
+into the exe by `build.rs`).
 
-`package.bat` (needs Inno Setup 6) builds `dist\KltcgStudio-2.0.0-Setup.exe`, about 300 MB. It
-carries Microsoft's offline WebView2 Runtime installer (cached in
-`%LOCALAPPDATA%\KltcgDownloads`, signature checked) and installs it only on PCs that lack the
-runtime, so stations without internet work too. `package.bat nobuild` reuses the built exe.
-Setup runs as admin by default; "Only for me" installs without admin. `/ForceWebView2=1` runs the
-bundled runtime installer even when the runtime is present (for testing setup).
+`package.bat` (needs Inno Setup 6) builds `dist\KltcgStudio-2.0.0-Setup.exe`, a few MB, with
+Start menu and desktop shortcuts and an uninstaller. It is optional: the exe runs on its own.
+`package.bat nobuild` reuses the built exe. Setup runs as admin by default; "Only for me" installs
+without admin.
+
+## License note
+
+Slint is used under its Royalty-free Desktop License 2.0, which asks for an attribution: the
+Settings screen shows "interface made with Slint". Keep it there.
 
 ## Layout
 
@@ -88,8 +92,10 @@ src/engine.rs     serial / TCP / socket:// transport, framing, auto-ack, raw log
 src/service.rs    the station service: state, reads/writes, set point, recording, requests
 src/record.rs     vendor part XML, CSV auto-save, exports
 src/config.rs     settings file shared with 1.x
-src/window.rs     WebView2 window, file pickers, theme, page served from inside the exe
-ui/               Svelte interface (pages/, components/, lib/)
+src/gui.rs        the window: service events -> screen state, callbacks -> service requests,
+                  screwdriver replay, torque chart, file pickers, toasts
+slint/            the interface (app, live, datalog, torque, controller, connection, console,
+                  prefs; theme, widgets, icons, driver, chart)
 tests/            1.x service tests run against the Rust exe
 ```
 
@@ -98,5 +104,4 @@ tests/            1.x service tests run against the Rust exe
 ```bat
 cargo test                                  rem protocol, XML bytes, scan rules, job halves
 python tests\test_service_parity.py         rem 1.x service tests against the exe (simulator)
-cd ui && npx svelte-check                   rem types
 ```

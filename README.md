@@ -12,10 +12,9 @@ The Windows app uses native WinUI 3 controls, Desktop Acrylic and the existing K
 
 ## KL-TCG Studio 2.0
 
-2.0 (in [`v2/`](v2/README.md)) is one `KltcgStudio.exe` of about 1.5 MB: the controller service rewritten in
-Rust and a new control-room interface. Build, setup and details: [v2/README.md](v2/README.md).
+2.0 (in [`v2/`](v2/README.md)) is one self-contained `KltcgStudio.exe` (about 12.6 MB, nothing else to
+install): the controller service rewritten in Rust and a control-room interface in a native window. Build, setup and details: [v2/README.md](v2/README.md).
 
-![Live screen: the screwdriver turns while the controller tightens](v2/docs/concepts/real-app.gif)
 
 | Live, dark | Live, light |
 |---|---|

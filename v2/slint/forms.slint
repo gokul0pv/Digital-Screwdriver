@@ -1,0 +1,31 @@
+// Controller forms: a grid of fields fed by a model of FieldData. Edits go back into the model
+// and to Store.field-edited, which keeps the Rust copy and the derived numbers current.
+
+import { Theme } from "theme.slint";
+import { Store, FieldData } from "store.slint";
+import { Field } from "widgets.slint";
+
+export component FieldGrid inherits Rectangle {
+    in property <[FieldData]> fields;
+    in property <length> min-col: 15 * Theme.rem;
+    in property <bool> mono;
+    property <length> gap-x: Theme.gap;
+    property <length> gap-y: 0.85 * Theme.rem;
+    property <int> cols: max(1, floor((self.width + gap-x) / (min-col + gap-x)));
+    property <length> col-w: (self.width - (cols - 1) * gap-x) / cols;
+    property <length> row-h: 3.95 * Theme.rem;
+    property <int> rows: ceil(fields.length / cols);
+    height: max(0px, rows * row-h + (rows - 1) * gap-y);
+    for f[i] in root.fields: Field {
+        x: mod(i, root.cols) * (root.col-w + root.gap-x);
+        y: floor(i / root.cols) * (root.row-h + root.gap-y);
+        width: root.col-w;
+        height: root.row-h;
+        label: f.title;
+        value <=> f.value;
+        choices: f.choices;
+        suffix: f.suffix;
+        mono: root.mono;
+        edited(v) => { Store.field-edited(f.form, f.label, v); }
+    }
+}

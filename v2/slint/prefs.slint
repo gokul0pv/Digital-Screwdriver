@@ -1,0 +1,312 @@
+// Settings: barcode rules, result files and how the window looks on this station.
+
+import { Theme } from "theme.slint";
+import { Store, Prefs } from "store.slint";
+import { Icons } from "icons.slint";
+import { Icon, Button, Card, PageTitle, Caption, Segmented, Field, Select, Toggle, SectionTitle, Label, Hint, ScrollBar } from "widgets.slint";
+
+component Slider inherits Rectangle {
+    in-out property <int> value;
+    in property <int> minimum: 0;
+    in property <int> maximum: 48;
+    in property <int> step: 2;
+    callback moved(int);
+    height: 1.6 * Theme.rem;
+    property <float> t: (value - minimum) / (maximum - minimum);
+    function set-from(x: length) {
+        root.value = clamp(round((x / root.width) * (root.maximum - root.minimum) / root.step) * root.step + root.minimum, root.minimum, root.maximum);
+        root.moved(root.value);
+    }
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: 0.35 * Theme.rem;
+        border-radius: self.height / 2;
+        background: Theme.inner;
+        border-width: 1px;
+        border-color: Theme.line;
+        Rectangle {
+            x: 0;
+            width: parent.width * root.t;
+            border-radius: parent.border-radius;
+            background: Theme.accent;
+        }
+    }
+    Rectangle {
+        width: 1.1 * Theme.rem;
+        height: self.width;
+        x: root.t * (root.width - self.width);
+        y: (parent.height - self.height) / 2;
+        border-radius: self.width / 2;
+        background: Theme.accent;
+        border-width: 2px;
+        border-color: Theme.surface;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                root.set-from(self.mouse-x);
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.set-from(self.mouse-x);
+            }
+        }
+    }
+}
+
+component BarcodeCard inherits Card {
+    in-out property <string> length;
+    in-out property <string> prefix;
+    in-out property <bool> enforce;
+    in-out property <bool> upper;
+    VerticalLayout {
+        padding: Theme.pad;
+        spacing: Theme.gap;
+        alignment: start;
+        SectionTitle { text: "Barcodes"; icon: Icons.barcode; }
+        HorizontalLayout {
+            spacing: Theme.gap;
+            Field {
+                horizontal-stretch: 1;
+                label: "Barcode length";
+                value <=> root.length;
+                hint: "0 allows any length";
+            }
+            Field {
+                horizontal-stretch: 1;
+                label: "Required prefix";
+                value <=> root.prefix;
+                placeholder: "None";
+                hint: " ";
+            }
+        }
+        Toggle { text: "Check barcodes before a part starts"; checked <=> root.enforce; }
+        Toggle { text: "Change barcodes to upper case"; checked <=> root.upper; }
+    }
+}
+
+component FilesCard inherits Card {
+    in-out property <string> folder;
+    in-out property <bool> xml;
+    in-out property <bool> unassigned;
+    in-out property <bool> csv;
+    VerticalLayout {
+        padding: Theme.pad;
+        spacing: Theme.gap;
+        alignment: start;
+        SectionTitle { text: "Result files"; icon: Icons.folder; }
+        HorizontalLayout {
+            spacing: 0.55 * Theme.rem;
+            Field {
+                horizontal-stretch: 1;
+                label: "XML folder";
+                value <=> root.folder;
+            }
+            Button {
+                y: parent.height - self.height;
+                icon: Icons.browse;
+                text: "Browse";
+                clicked => { Store.pick-folder(root.folder); }
+            }
+            Button {
+                y: parent.height - self.height;
+                variant: "ghost";
+                icon: Icons.folder;
+                clicked => { Store.open-folder(root.folder); }
+            }
+        }
+        Toggle { text: "Save one XML file per part"; hint: "<barcode>.xml in the vendor layout"; checked <=> root.xml; }
+        Toggle { text: "Keep results without a barcode"; hint: "in NO-BARCODE.xml"; checked <=> root.unassigned; }
+        Toggle { text: "Auto-save every result to CSV"; checked <=> root.csv; }
+    }
+}
+
+export component PrefsPage inherits Rectangle {
+    property <Prefs> p: Store.prefs;
+    property <string> length: p.barcode-len;
+    property <string> prefix: p.barcode-prefix;
+    property <bool> enforce: p.barcode-enforce;
+    property <bool> upper: p.barcode-upper;
+    property <string> folder: p.xml-dir;
+    property <bool> xml: p.xml-enabled;
+    property <bool> unassigned: p.xml-unassigned;
+    property <bool> csv: Store.autosave;
+    property <string> theme: p.theme;
+    property <bool> motion: p.motion;
+    property <string> scale: p.scale == "auto" || p.scale == "" ? "Auto" : p.scale + "%";
+    property <int> margin: p.margin;
+    property <int> picked: Store.picked-version;
+    changed picked => { root.folder = Store.picked-folder; }
+
+    function preview() {
+        Store.preview-appearance(root.theme, root.motion, root.scale, root.margin);
+    }
+    function save() {
+        Store.save-prefs({
+            barcode-len: root.length,
+            barcode-prefix: root.prefix,
+            barcode-enforce: root.enforce,
+            barcode-upper: root.upper,
+            xml-dir: root.folder,
+            xml-enabled: root.xml,
+            xml-unassigned: root.unassigned,
+            csv-autosave: root.csv,
+            theme: root.theme,
+            motion: root.motion,
+            scale: root.scale,
+            margin: root.margin,
+        });
+    }
+
+    fl := Flickable {
+        interactive: false;
+        content-height: col.preferred-height;
+        col := VerticalLayout {
+            property <bool> two: fl.width > 62 * Theme.rem;
+            width: fl.width;
+            padding-top: Theme.pad;
+            padding-bottom: 1.4 * Theme.pad;
+            padding-left: max(clamp(0.02 * Theme.win-width, 0.75 * Theme.rem, 1.75 * Theme.rem), (fl.width - 70 * Theme.rem) / 2);
+            padding-right: self.padding-left;
+            spacing: Theme.gap;
+            HorizontalLayout {
+                spacing: Theme.gap;
+                PageTitle {
+                    horizontal-stretch: 1;
+                    title: "Preferences";
+                    sub: "Barcode rules, result files and how the window looks on this station.";
+                }
+                HorizontalLayout {
+                    spacing: 0.55 * Theme.rem;
+                    alignment: end;
+                    horizontal-stretch: 0;
+                    Button {
+                        y: parent.height - self.height;
+                        icon: Icons.password;
+                        text: "Change password";
+                        clicked => { Store.pw-open = true; }
+                    }
+                    Button {
+                        y: parent.height - self.height;
+                        variant: "accent";
+                        icon: Icons.save;
+                        text: "Save preferences";
+                        clicked => { root.save(); }
+                    }
+                }
+            }
+            if col.two: HorizontalLayout {
+                spacing: Theme.gap;
+                BarcodeCard {
+                    horizontal-stretch: 1;
+                    length <=> root.length;
+                    prefix <=> root.prefix;
+                    enforce <=> root.enforce;
+                    upper <=> root.upper;
+                }
+                FilesCard {
+                    horizontal-stretch: 1;
+                    folder <=> root.folder;
+                    xml <=> root.xml;
+                    unassigned <=> root.unassigned;
+                    csv <=> root.csv;
+                }
+            }
+            if !col.two: BarcodeCard {
+                length <=> root.length;
+                prefix <=> root.prefix;
+                enforce <=> root.enforce;
+                upper <=> root.upper;
+            }
+            if !col.two: FilesCard {
+                folder <=> root.folder;
+                xml <=> root.xml;
+                unassigned <=> root.unassigned;
+                csv <=> root.csv;
+            }
+                    Card {
+                        VerticalLayout {
+                            padding: Theme.pad;
+                            spacing: Theme.gap;
+                            SectionTitle { text: "Appearance and display"; icon: Icons.appearance; }
+                            // one row: label, control (all the same height, so their centres line up), hint
+                            HorizontalLayout {
+                                spacing: 1.5 * Theme.rem;
+                                VerticalLayout {
+                                    spacing: 0.3 * Theme.rem;
+                                    alignment: start;
+                                    horizontal-stretch: 0;
+                                    Label { text: "Theme"; }
+                                    Segmented {
+                                        item-width: 6.5 * Theme.rem;
+                                        height: 2.7 * Theme.rem;
+                                        value <=> root.theme;
+                                        options: [
+                                            { value: "system", label: "System", icon: Icons.system-theme },
+                                            { value: "light", label: "Light", icon: Icons.light-theme },
+                                            { value: "dark", label: "Dark", icon: Icons.dark-theme },
+                                        ];
+                                        changed-to => { root.preview(); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    spacing: 0.3 * Theme.rem;
+                                    alignment: start;
+                                    horizontal-stretch: 0;
+                                    Label { text: "Animations"; }
+                                    Toggle {
+                                        height: 2.7 * Theme.rem;
+                                        text: root.motion ? "On" : "Off";
+                                        checked <=> root.motion;
+                                        toggled => { root.preview(); }
+                                    }
+                                    Hint { text: "Turn off on very slow PCs"; wrap: no-wrap; }
+                                }
+                                VerticalLayout {
+                                    spacing: 0.3 * Theme.rem;
+                                    alignment: start;
+                                    horizontal-stretch: 0;
+                                    width: 11 * Theme.rem;
+                                    Label { text: "Display size"; }
+                                    Select {
+                                        height: 2.7 * Theme.rem;
+                                        value <=> root.scale;
+                                        choices: ["Auto", "80%", "90%", "100%", "110%", "125%", "150%"];
+                                        changed-to => { root.preview(); }
+                                    }
+                                    Hint { text: "Auto fits the text to the window"; }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 0.3 * Theme.rem;
+                                    alignment: start;
+                                    Label { text: "Screen edge margin · " + root.margin + "px"; }
+                                    Slider {
+                                        height: 2.7 * Theme.rem;
+                                        value <=> root.margin;
+                                        moved => { root.preview(); }
+                                    }
+                                    Hint { text: "Raise it if a TV-style screen cuts off the window's edges when maximized."; }
+                                }
+                            }
+                        }
+                    }
+            // the Slint royalty-free license asks desktop apps to credit Slint
+            Text {
+                text: "KL-TCG Studio " + Store.version + "  ·  interface made with Slint (slint.dev), royalty-free license";
+                color: Theme.faint;
+                font-size: 0.8 * Theme.rem;
+                horizontal-alignment: center;
+            }
+            }
+        }
+    ScrollBar {
+        x: parent.width - self.width;
+        height: parent.height;
+        content-y: fl.content-y;
+        content-height: fl.content-height;
+        visible-height: fl.height;
+    }
+}

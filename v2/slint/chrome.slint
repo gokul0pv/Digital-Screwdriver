@@ -1,0 +1,472 @@
+// Header bar, bottom tabs, toasts and the dialog frame.
+
+import { Theme } from "theme.slint";
+import { Store, ToastData } from "store.slint";
+import { Icons } from "icons.slint";
+import { Icon, Button } from "widgets.slint";
+
+export component Logo inherits Rectangle {
+    width: 1.8 * Theme.rem;
+    height: self.width;
+    border-radius: self.width * 15 / 64;
+    background: @linear-gradient(135deg, #3677F5 0%, #183BB4 100%);
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 64;
+        viewbox-height: 64;
+        fit: fill;
+        commands: "M20 19v26m0-12 14-14M20 33l14 12";
+        stroke: #ffffff;
+        stroke-width: root.width * 4.6 / 64;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 64;
+        viewbox-height: 64;
+        fit: fill;
+        commands: "M44 17A19 19 0 0 1 37 50m6-7-6 7 9 1";
+        stroke: #9BEAFF;
+        stroke-width: root.width * 3.4 / 64;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+}
+
+component HeadButton inherits Rectangle {
+    in property <bool> on;
+    callback clicked();
+    horizontal-stretch: 0;
+    min-height: 2 * Theme.rem;
+    border-radius: Theme.r-sm;
+    border-width: 1px;
+    background: Theme.inner;
+    border-color: ta.has-hover ? Theme.accent : on ? Theme.blue.mix(Theme.line, 0.4) : Theme.line;
+    animate border-color { duration: Theme.t-fast; }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    @children
+}
+
+component KeyText inherits Text {
+    color: Theme.faint;
+    font-size: 0.8 * Theme.rem;
+    font-weight: 600;
+    letter-spacing: 0.06 * 0.8 * Theme.rem;
+    vertical-alignment: center;
+}
+
+export component Header inherits Rectangle {
+    property <bool> wide: Theme.win-width > 980px;
+    property <bool> narrow: Theme.win-width <= 620px;
+    property <string> status: Store.link-status;
+    property <color> tone: status == "online" ? Theme.green : status == "error" ? Theme.red : status == "searching" ? Theme.blue : Theme.faint;
+    height: 3.2 * Theme.rem;
+    background: Theme.surface;
+    animate background { duration: Theme.t-med; }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.line;
+    }
+    HorizontalLayout {
+        padding-left: clamp(0.014 * Theme.win-width, 0.6 * Theme.rem, 1.2 * Theme.rem);
+        padding-right: self.padding-left;
+        spacing: 0.9 * Theme.rem;
+        // brand
+        HorizontalLayout {
+            spacing: 0.6 * Theme.rem;
+            horizontal-stretch: 0;
+            Logo {
+                y: (parent.height - self.height) / 2;
+            }
+            Text {
+                text: "KL-TCG STUDIO";
+                color: Theme.ink;
+                font-size: 0.95 * Theme.rem;
+                font-weight: 700;
+                letter-spacing: 0.05 * 0.95 * Theme.rem;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                width: 0;
+                clicked => { Store.go("dashboard"); }
+            }
+        }
+        if !root.narrow: HorizontalLayout {
+            spacing: 0.9 * Theme.rem;
+            horizontal-stretch: 0;
+            Rectangle {
+                width: 1px;
+                height: 1.4 * Theme.rem;
+                y: (parent.height - self.height) / 2;
+                background: Theme.line;
+            }
+            KeyText {
+                text: "JOB " + Store.job + " · SEQ " + Store.seq + " · PRG " + Store.program;
+            }
+        }
+        if root.wide: KeyText {
+            horizontal-stretch: 0;
+            text: "DEVICE " + Store.device-id;
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+        // link light
+        led := HeadButton {
+            horizontal-stretch: 0;
+            y: (parent.height - self.height) / 2;
+            height: 2 * Theme.rem;
+            max-width: 26 * Theme.rem;
+            background: root.status == "online" ? Theme.green-tint : root.status == "error" ? Theme.red-tint : root.status == "searching" ? Theme.blue-tint : Theme.inner;
+            border-color: root.status == "online" || root.status == "error" ? root.tone.with-alpha(0.35) : Theme.line;
+            clicked => { Store.go("connection"); }
+            HorizontalLayout {
+                padding-left: 0.7 * Theme.rem;
+                padding-right: 0.7 * Theme.rem;
+                spacing: 0.5 * Theme.rem;
+                Rectangle {
+                    width: 0.5 * Theme.rem;
+                    property <float> beat: root.status == "online" ? mod(Theme.clock / 1ms, 2000) / 2000
+                        : root.status == "searching" ? mod(Theme.clock / 1ms, 900) / 900 : 1;
+                    Rectangle {
+                        visible: Theme.motion && (root.status == "online" || root.status == "searching");
+                        width: 0.5 * Theme.rem + parent.beat * 0.9 * Theme.rem;
+                        height: self.width;
+                        border-radius: self.width / 2;
+                        background: root.tone.with-alpha(0.7 * (1 - parent.beat));
+                    }
+                    Rectangle {
+                        width: 0.5 * Theme.rem;
+                        height: self.width;
+                        border-radius: self.width / 2;
+                        background: root.tone;
+                    }
+                }
+                Text {
+                    text: Store.fatal ? "SERVICE OFFLINE" : root.status == "online" ? "ONLINE" : root.status == "searching" ? "CONNECTING" : root.status == "error" ? "NO LINK" : "OFFLINE";
+                    color: root.status == "online" ? Theme.green : root.status == "error" ? Theme.red : root.status == "searching" ? Theme.blue : Theme.subtle;
+                    font-size: 0.78 * Theme.rem;
+                    font-weight: 700;
+                    letter-spacing: 0.06 * 0.78 * Theme.rem;
+                    vertical-alignment: center;
+                }
+                if root.wide: Text {
+                    text: Store.link-where;
+                    color: root.status == "online" ? Theme.green : root.status == "error" ? Theme.red : root.status == "searching" ? Theme.blue : Theme.subtle;
+                    font-size: 0.78 * Theme.rem;
+                    opacity: 0.85;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+        HeadButton {
+            horizontal-stretch: 0;
+            y: (parent.height - self.height) / 2;
+            height: 2 * Theme.rem;
+            width: 2.4 * Theme.rem;
+            clicked => { Store.cycle-theme(); }
+            Icon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                size: Theme.rem;
+                color: Theme.faint;
+                path: Store.theme == "dark" ? Icons.dark-theme : Store.theme == "light" ? Icons.light-theme : Icons.system-theme;
+            }
+        }
+        HeadButton {
+            horizontal-stretch: 0;
+            y: (parent.height - self.height) / 2;
+            height: 2 * Theme.rem;
+            on: Store.role != "";
+            clicked => {
+                if Store.role != "" {
+                    Store.sign-out();
+                } else {
+                    Store.signin-required = "";
+                    Store.signin-open = true;
+                }
+            }
+            HorizontalLayout {
+                padding-left: 0.65 * Theme.rem;
+                padding-right: 0.65 * Theme.rem;
+                spacing: 0.4 * Theme.rem;
+                Icon {
+                    size: 0.95 * Theme.rem;
+                    path: Store.role != "" ? Icons.unlock : Icons.lock;
+                    color: Store.role != "" ? Theme.blue : Theme.faint;
+                }
+                if root.wide: KeyText {
+                    text: Store.role != "" ? (Store.role == "operator" ? "OPERATOR" : "ENGINEER") + " · SIGN OUT" : "SIGN IN";
+                    color: Store.role != "" ? Theme.blue : Theme.faint;
+                }
+            }
+        }
+        if !root.narrow: KeyText {
+            horizontal-stretch: 0;
+            min-width: 4.6 * Theme.rem;
+            horizontal-alignment: right;
+            text: Store.clock;
+            color: Theme.subtle;
+        }
+    }
+}
+
+component Tab inherits Rectangle {
+    in property <string> page;
+    in property <string> label;
+    in property <string> icon;
+    in property <bool> locked;
+    in property <bool> show-label: true;
+    property <bool> current: Store.page == page;
+    height: 2.2 * Theme.rem;
+    border-radius: Theme.r-md;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Store.go(root.page); }
+    }
+    HorizontalLayout {
+        padding-left: 0.95 * Theme.rem;
+        padding-right: 0.95 * Theme.rem;
+        spacing: 0.45 * Theme.rem;
+        Icon {
+            path: root.icon;
+            size: 1.05 * Theme.rem;
+            color: root.current ? Theme.blue : ta.has-hover ? Theme.ink : Theme.subtle;
+        }
+        if root.show-label || root.current: Text {
+            text: root.label;
+            font-size: 0.9 * Theme.rem;
+            font-weight: 600;
+            vertical-alignment: center;
+            color: root.current ? Theme.blue : ta.has-hover ? Theme.ink : Theme.subtle;
+        }
+        if root.locked: Icon {
+            path: Icons.lock;
+            size: 0.7 * Theme.rem;
+            color: Theme.faint;
+        }
+    }
+}
+
+export component Tabs inherits Rectangle {
+    property <bool> labels: Theme.win-width > 760px;
+    property <string> role: Store.role;
+    height: 3 * Theme.rem;
+    background: Theme.surface;
+    animate background { duration: Theme.t-med; }
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.line;
+    }
+    mark := Rectangle {
+        property <length> target-x: Store.page == "log" ? t2.x : Store.page == "torque" ? t3.x : Store.page == "engineering" ? t4.x
+            : Store.page == "connection" ? t5.x : Store.page == "console" ? t6.x : Store.page == "preferences" ? t7.x : t1.x;
+        property <length> target-w: Store.page == "log" ? t2.width : Store.page == "torque" ? t3.width : Store.page == "engineering" ? t4.width
+            : Store.page == "connection" ? t5.width : Store.page == "console" ? t6.width : Store.page == "preferences" ? t7.width : t1.width;
+        x: row.x + self.target-x;
+        width: self.target-w;
+        y: 0.4 * Theme.rem;
+        height: parent.height - 0.8 * Theme.rem;
+        border-radius: Theme.r-md;
+        background: Theme.blue-tint;
+        border-width: 1px;
+        border-color: Theme.accent.with-alpha(0.35);
+        animate x, width { duration: Theme.t-med; easing: ease-out; }
+    }
+    row := HorizontalLayout {
+        x: clamp(0.012 * Theme.win-width, 0.5 * Theme.rem, Theme.rem);
+        width: parent.width - 2 * self.x;
+        spacing: 0.2 * Theme.rem;
+        alignment: start;
+        t1 := Tab { y: (parent.height - self.height) / 2; page: "dashboard"; label: "Live"; icon: Icons.dashboard; show-label: root.labels; }
+        t2 := Tab { y: (parent.height - self.height) / 2; page: "log"; label: "Results"; icon: Icons.data-log; show-label: root.labels; }
+        t3 := Tab { y: (parent.height - self.height) / 2; page: "torque"; label: "Torque"; icon: Icons.torque-setup; show-label: root.labels; locked: root.role == ""; }
+        t4 := Tab { y: (parent.height - self.height) / 2; page: "engineering"; label: "Controller"; icon: Icons.controller; show-label: root.labels; locked: root.role != "engineer"; }
+        t5 := Tab { y: (parent.height - self.height) / 2; page: "connection"; label: "Link"; icon: Icons.connection; show-label: root.labels; locked: root.role != "engineer"; }
+        t6 := Tab { y: (parent.height - self.height) / 2; page: "console"; label: "Frames"; icon: Icons.console; show-label: root.labels; locked: root.role != "engineer"; }
+        t7 := Tab { y: (parent.height - self.height) / 2; page: "preferences"; label: "Settings"; icon: Icons.preferences; show-label: root.labels; locked: root.role != "engineer"; }
+    }
+}
+
+component ToastCard inherits Rectangle {
+    in property <ToastData> data;
+    property <color> tone: data.level == "error" ? Theme.red : data.level == "success" ? Theme.green : data.level == "warning" ? Theme.amber : Theme.blue;
+    property <color> tint: data.level == "error" ? Theme.red-tint : data.level == "success" ? Theme.green-tint : data.level == "warning" ? Theme.amber-tint : Theme.blue-tint;
+    background: Theme.surface;
+    border-radius: Theme.r-lg;
+    border-width: 1px;
+    border-color: Theme.line;
+    drop-shadow-blur: 18px;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-color: Theme.dark ? #00000080 : #10182830;
+    clip: true;
+    opacity: 0;
+    init => { self.opacity = 1; }
+    animate opacity { duration: Theme.t-med; }
+    Rectangle {
+        x: 0;
+        width: 0.3 * Theme.rem;
+        background: root.tone;
+    }
+    HorizontalLayout {
+        padding-left: 1.15 * Theme.rem;
+        padding-right: 0.7 * Theme.rem;
+        padding-top: 0.8 * Theme.rem;
+        padding-bottom: 0.8 * Theme.rem;
+        spacing: 0.7 * Theme.rem;
+        Rectangle {
+            width: 1.9 * Theme.rem;
+            height: self.width;
+            border-radius: Theme.r-sm;
+            background: root.tint;
+            Icon {
+                path: root.data.level == "error" ? Icons.fail : root.data.level == "success" ? Icons.pass : root.data.level == "warning" ? Icons.warning : Icons.info;
+                color: root.tone;
+                size: 1.1 * Theme.rem;
+            }
+        }
+        VerticalLayout {
+            spacing: 0.1 * Theme.rem;
+            horizontal-stretch: 1;
+            Text {
+                text: root.data.title;
+                color: Theme.ink;
+                font-size: Theme.rem;
+                font-weight: 650;
+                wrap: word-wrap;
+            }
+            if root.data.text != "": Text {
+                text: root.data.text;
+                color: Theme.subtle;
+                font-size: 0.9 * Theme.rem;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            alignment: start;
+            Button {
+                variant: "quiet";
+                size: "sm";
+                icon: Icons.close;
+                clicked => { Store.dismiss(root.data.id); }
+            }
+        }
+    }
+}
+
+export component Toasts inherits Rectangle {
+    width: min(26 * Theme.rem, Theme.win-width - 2 * Theme.rem - 2 * Theme.edge);
+    VerticalLayout {
+        spacing: 0.55 * Theme.rem;
+        alignment: start;
+        for t in Store.toasts: ToastCard { data: t; }
+    }
+}
+
+// The dialog frame: scrim, panel with title, body (children) and the footer slot.
+export component DialogFrame inherits Rectangle {
+    in property <string> title;
+    in property <string> icon;
+    in property <string> tone: "accent";
+    in property <length> panel-width: 32 * Theme.rem;
+    callback close();
+    background: Theme.scrim;
+    TouchArea { }
+    FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape {
+                root.close();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    panel := Rectangle {
+        width: min(root.panel-width, root.width - 2 * Theme.rem);
+        height: min(lay.preferred-height, root.height - 2 * Theme.rem);
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Theme.surface;
+        border-radius: Theme.r-xl;
+        border-width: 1px;
+        border-color: Theme.line;
+        drop-shadow-blur: 30px;
+        drop-shadow-offset-y: 10px;
+        drop-shadow-color: Theme.dark ? #000000a0 : #10182848;
+        clip: true;
+        lay := VerticalLayout {
+            HorizontalLayout {
+                padding-left: 1.25 * Theme.rem;
+                padding-right: 1.1 * Theme.rem;
+                padding-top: 1.1 * Theme.rem;
+                padding-bottom: 0.4 * Theme.rem;
+                spacing: 0.75 * Theme.rem;
+                Rectangle {
+                    width: 2.3 * Theme.rem;
+                    height: self.width;
+                    border-radius: Theme.r-md;
+                    background: root.tone == "danger" ? Theme.red : root.tone == "warning" ? Theme.amber-icon : Theme.blue-icon;
+                    Icon {
+                        path: root.icon;
+                        color: #ffffff;
+                        size: 1.2 * Theme.rem;
+                    }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    text: root.title;
+                    color: Theme.ink;
+                    font-size: 1.22 * Theme.rem;
+                    font-weight: 640;
+                    wrap: word-wrap;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        variant: "quiet";
+                        size: "sm";
+                        icon: Icons.close;
+                        clicked => { root.close(); }
+                    }
+                }
+            }
+            @children
+        }
+    }
+}
+
+export component DialogBody inherits VerticalLayout {
+    padding-left: 1.25 * Theme.rem;
+    padding-right: 1.25 * Theme.rem;
+    padding-top: 0.6 * Theme.rem;
+    padding-bottom: Theme.rem;
+    spacing: 0.85 * Theme.rem;
+}
+
+export component DialogFooter inherits Rectangle {
+    background: Theme.inner;
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.line-soft;
+    }
+    HorizontalLayout {
+        padding-left: 1.25 * Theme.rem;
+        padding-right: 1.25 * Theme.rem;
+        padding-top: 0.85 * Theme.rem;
+        padding-bottom: 1.1 * Theme.rem;
+        spacing: 0.55 * Theme.rem;
+        alignment: end;
+        @children
+    }
+}

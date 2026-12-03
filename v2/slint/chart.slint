@@ -1,0 +1,89 @@
+// Live torque curve. src/gui.rs turns the samples into paths in this element's own pixels.
+
+import { Theme } from "theme.slint";
+import { Store } from "store.slint";
+
+component Layer inherits Path {
+    in property <length> w;
+    in property <length> h;
+    width: w;
+    height: h;
+    viewbox-width: w / 1px;
+    viewbox-height: h / 1px;
+    fit: fill;
+}
+
+export component TorqueChart inherits Rectangle {
+    min-height: 8 * Theme.rem;
+    clip: true;
+    property <length> w: self.width;
+    property <length> h: self.height;
+    property <length> rem: Theme.rem;
+    changed w => { Store.chart-size(self.w, self.h); }
+    changed h => { Store.chart-size(self.w, self.h); }
+    changed rem => { Store.chart-size(self.w, self.h); }
+    init => { Store.chart-size(self.w, self.h); }
+
+    // tolerance window
+    if Store.ch-window: Rectangle {
+        x: 2.9 * Theme.rem;
+        y: Store.ch-win-y;
+        width: root.width - 4.4 * Theme.rem;
+        height: Store.ch-win-h;
+        background: Theme.green-tint.with-alpha(0.75);
+    }
+    Layer { w: root.w; h: root.h; commands: Store.ch-grid; stroke: Theme.line-soft; stroke-width: 1px; }
+    Layer { w: root.w; h: root.h; commands: Store.ch-base; stroke: Theme.line; stroke-width: 1px; }
+    Layer { w: root.w; h: root.h; commands: Store.ch-limits; stroke: Theme.green; stroke-width: 1px; }
+    Layer { w: root.w; h: root.h; commands: Store.ch-target; stroke: Theme.pink; stroke-width: 1.5px; }
+    Layer {
+        w: root.w;
+        h: root.h;
+        commands: Store.ch-fill;
+        fill: @linear-gradient(180deg, Theme.blue-icon.with-alpha(0.33) 0%, Theme.blue-icon.with-alpha(0.02) 100%);
+    }
+    Layer {
+        w: root.w;
+        h: root.h;
+        commands: Store.ch-curve;
+        stroke: Theme.blue-icon;
+        stroke-width: 2.4px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+    if Store.ch-peak: Rectangle {
+        x: Store.ch-peak-x - 6.5px;
+        y: Store.ch-peak-y - 6.5px;
+        width: 13px;
+        height: 13px;
+        border-radius: 6.5px;
+        background: Theme.blue-icon;
+        border-width: 2px;
+        border-color: Theme.surface;
+    }
+    for l in Store.ch-labels: Text {
+        property <length> tw: self.preferred-width;
+        property <length> th: self.preferred-height;
+        x: l.halign == 0 ? l.x : l.halign == 1 ? l.x - tw / 2 : l.x - tw;
+        y: l.valign == 0 ? l.y - th : l.valign == 1 ? l.y - th / 2 : l.y;
+        text: l.text;
+        font-size: 0.78 * Theme.rem;
+        color: l.tone == "ok" ? Theme.green : l.tone == "target" ? Theme.pink : Theme.subtle;
+    }
+    if Store.ch-empty: Rectangle {
+        width: empty-text.preferred-width + 1.8 * Theme.rem;
+        height: empty-text.preferred-height + 0.9 * Theme.rem;
+        x: (parent.width - self.width) / 2;
+        y: parent.height * 0.45 - self.height / 2;
+        border-radius: self.height / 2;
+        background: Theme.inner;
+        border-width: 1px;
+        border-color: Theme.line-soft;
+        opacity: Theme.motion ? 0.8 + 0.2 * cos(Theme.clock / 2.4s * 360deg) : 1;
+        empty-text := Text {
+            text: "Waiting for torque samples";
+            color: Theme.subtle;
+            font-size: 0.88 * Theme.rem;
+        }
+    }
+}

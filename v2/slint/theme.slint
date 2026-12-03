@@ -1,0 +1,88 @@
+// KL-TCG Studio 2.0 design tokens: the 1.x palette with strong tints and visible borders for
+// small, low-contrast production displays. Every size is a multiple of `rem`, and rem follows the
+// window, so the layout fits any resolution from 1024x600 panels to 4K screens.
+
+export global Theme {
+    in-out property <bool> dark;
+    in-out property <bool> motion: true;
+    // the clock of the looping effects (pulses, blinks, spinner), stepped by src/gui.rs at 25 fps
+    // while animations are on: cheaper than redrawing every frame on a CPU-drawn window
+    in-out property <duration> clock;
+    // set by the window: its size and the Settings display size (1.0 = 100 %)
+    in-out property <length> win-width: 1380px;
+    in-out property <length> win-height: 900px;
+    in-out property <float> scale: 1.0;
+    // the edge margin for overscanned TV-style panels
+    in-out property <length> edge: 0px;
+
+    out property <length> rem: clamp(0.003 * win-width + 0.004 * win-height + 6.3px, 12px, 18px) * scale;
+    out property <length> gap: clamp(0.011 * win-width, 0.6 * rem, 1.05 * rem);
+    out property <length> pad: clamp(0.013 * win-width, 0.75 * rem, 1.25 * rem);
+
+    out property <length> r-xl: 0.8 * rem;
+    out property <length> r-lg: 0.7 * rem;
+    out property <length> r-md: 0.55 * rem;
+    out property <length> r-sm: 0.42 * rem;
+
+    out property <duration> t-fast: motion ? 140ms : 0ms;
+    out property <duration> t-med: motion ? 260ms : 0ms;
+    out property <duration> t-slow: motion ? 520ms : 0ms;
+
+    out property <string> font: "Segoe UI";
+    out property <string> mono: "Consolas";
+
+    out property <color> canvas: dark ? #0f1217 : #eef1f5;
+    out property <color> surface: dark ? #151a22 : #ffffff;
+    out property <color> inner: dark ? #1b212b : #f5f7fa;
+    out property <color> line: dark ? #262f3c : #d3dae4;
+    out property <color> line-soft: dark ? #202733 : #e6eaf0;
+    out property <color> ink: dark ? #dde3ec : #1b2433;
+    out property <color> subtle: dark ? #9aa5b5 : #4f5b6c;
+    out property <color> faint: dark ? #7d8898 : #6b7686;
+    out property <color> blue: dark ? #8fb3ff : #1f5fd6;
+    out property <color> blue-tint: dark ? #1c2c4a : #e3ecfd;
+    out property <color> blue-icon: dark ? #3b74f0 : #2f6fed;
+    out property <color> pink: dark ? #c792ea : #8a3fd1;
+    out property <color> pink-tint: dark ? #2e2340 : #efe6fb;
+    out property <color> pink-icon: #7a4fd3;
+    out property <color> teal: dark ? #5ee0cf : #0b7268;
+    out property <color> teal-tint: dark ? #123b38 : #dcf3f0;
+    out property <color> amber: dark ? #f5a35c : #a14b0c;
+    out property <color> amber-tint: dark ? #3d2814 : #fcebd9;
+    out property <color> amber-icon: #c2410c;
+    out property <color> green: dark ? #6fdc9a : #137a43;
+    out property <color> green-tint: dark ? #173a26 : #def3e6;
+    out property <color> red: dark ? #ff8f8f : #b3261e;
+    out property <color> red-tint: dark ? #45191b : #fbe4e2;
+    out property <color> ok: dark ? #1b7a45 : #16a34a;
+    out property <color> ng: dark ? #b3261e : #d93025;
+    out property <color> accent: dark ? #3b74f0 : #2f6fed;
+    out property <color> accent-hover: dark ? #5287ff : #2459c9;
+    out property <color> focus: dark ? #6ea0ff : #2f6fed;
+    out property <color> scrim: dark ? #00000099 : #0a0e1473;
+
+    // a verdict's colours: pass / fail / batch / reverse / neutral
+    public pure function tone(kind: string) -> color {
+        if kind == "pass" { return green; }
+        if kind == "fail" { return red; }
+        if kind == "batch" { return teal; }
+        if kind == "reverse" { return amber; }
+        return subtle;
+    }
+    public pure function tint(kind: string) -> color {
+        if kind == "pass" { return green-tint; }
+        if kind == "fail" { return red-tint; }
+        if kind == "batch" { return teal-tint; }
+        if kind == "reverse" { return amber-tint; }
+        return inner;
+    }
+    // solid badge fill for the big verdict and the screwdriver
+    public pure function solid(kind: string) -> color {
+        if kind == "pass" { return ok; }
+        if kind == "fail" { return ng; }
+        if kind == "batch" { return #0d8076; }
+        if kind == "reverse" { return #b45309; }
+        if kind == "running" { return accent; }
+        return faint;
+    }
+}

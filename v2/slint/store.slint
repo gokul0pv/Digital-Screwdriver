@@ -1,0 +1,281 @@
+// Everything the screens show. The Rust side (src/gui.rs) fills it from the service's events
+// and answers the callbacks; the screens only lay it out.
+
+export struct FieldData {
+    form: string,
+    // the service's name for the field, and the name shown
+    label: string,
+    title: string,
+    value: string,
+    choices: [string],
+    suffix: string,
+}
+
+export struct RowData {
+    no: string,
+    time: string,
+    clock: string,
+    count: string,
+    tool: string,
+    ftime: string,
+    torque: string,
+    torque3: string,
+    unit: string,
+    thread: string,
+    status: string,
+    verdict: string,
+    screw: string,
+    incdec: string,
+    barcode: string,
+    job: string,
+    seq: string,
+    prog: string,
+    kind: string,
+}
+
+export struct SeqRow {
+    n: string,
+    program: string,
+    repeat: string,
+}
+
+export struct Fact {
+    name: string,
+    value: string,
+}
+
+export struct LineData {
+    text: string,
+    tone: string,
+}
+
+export struct ToastData {
+    id: int,
+    title: string,
+    text: string,
+    level: string,
+}
+
+export struct ChartLabel {
+    x: length,
+    y: length,
+    text: string,
+    // 0 left, 1 centre, 2 right of x; 0 above, 1 centred on, 2 below y
+    halign: int,
+    valign: int,
+    tone: string,
+}
+
+export struct Count {
+    name: string,
+    n: int,
+}
+
+export struct Prefs {
+    barcode-len: string,
+    barcode-prefix: string,
+    barcode-enforce: bool,
+    barcode-upper: bool,
+    xml-dir: string,
+    xml-enabled: bool,
+    xml-unassigned: bool,
+    csv-autosave: bool,
+    theme: string,
+    motion: bool,
+    scale: string,
+    margin: int,
+}
+
+export global Store {
+    // ---- app ------------------------------------------------------------------------------
+    in property <bool> ready;
+    in property <bool> fatal;
+    in property <string> version;
+    in-out property <string> page: "dashboard";
+    in property <string> role;
+    in property <string> link-status: "searching";
+    in property <string> link-text: "Starting…";
+    in property <string> link-where;
+    in property <bool> online;
+    in property <string> job: "—";
+    in property <string> seq: "—";
+    in property <string> program: "—";
+    in property <string> device-id: "—";
+    in property <string> clock;
+    in property <string> theme: "system";
+    in property <[ToastData]> toasts;
+    in-out property <int> focus-tick;
+    // a dialog is open: nothing behind it takes the keyboard
+    out property <bool> modal: signin-open || confirm-open || ask-action != "" || pw-open;
+
+    // ---- dialogs --------------------------------------------------------------------------
+    in-out property <bool> signin-open;
+    in-out property <string> signin-required;
+    in-out property <bool> confirm-open;
+    in property <string> confirm-title;
+    in property <string> confirm-text;
+    // a question the screens ask before an action: "reset", "clear"
+    in-out property <string> ask-action;
+    in-out property <bool> pw-open;
+
+    // ---- live ------------------------------------------------------------------------------
+    in property <string> badge: "—";
+    in property <string> kind: "neutral";
+    in property <int> pulse;
+    in property <string> torque-text: "—";
+    in property <string> unit;
+    in property <string> lo-text;
+    in property <string> hi-text;
+    in property <string> target-text;
+    in property <bool> has-window;
+    in property <float> lo-pct;
+    in property <float> hi-pct;
+    in property <bool> has-target;
+    in property <float> target-pct;
+    in property <bool> has-mark;
+    in property <float> mark-pct;
+    in property <string> time-text: "—";
+    in property <string> thread-text: "—";
+    in property <string> unit-text: "—";
+    in property <string> tool-text: "—";
+    in property <string> last-head;
+    in property <string> barcode;
+    in property <string> scan-note;
+    in property <bool> scan-bad;
+    in property <int> barcode-length;
+    in property <int> screws-total;
+    in property <int> screws-done;
+    in property <int> ok-count;
+    in property <int> ng-count;
+    in property <int> okall-count;
+    in property <string> yield-text: "—";
+    in property <[RowData]> recent;
+    in property <int> log-count;
+    in property <string> peak-text;
+
+    // ---- screwdriver -----------------------------------------------------------------------
+    in property <string> drv-phase: "idle";
+    in property <string> drv-kind: "neutral";
+    in property <float> drv-sink;
+    in property <float> drv-lift: 30;
+    in property <string> drv-knurl;
+    in property <string> drv-threads;
+    in property <string> drv-arrow;
+    in property <string> drv-value: "—";
+    in property <string> drv-chip: "Ready";
+    in property <int> drv-done;
+    in property <float> drv-glow: -1;
+
+    // ---- torque chart (in pixels of the chart area) --------------------------------------
+    in property <string> ch-grid;
+    in property <string> ch-base;
+    in property <bool> ch-window;
+    in property <length> ch-win-y;
+    in property <length> ch-win-h;
+    in property <string> ch-limits;
+    in property <string> ch-target;
+    in property <string> ch-fill;
+    in property <string> ch-curve;
+    in property <bool> ch-peak;
+    in property <length> ch-peak-x;
+    in property <length> ch-peak-y;
+    in property <[ChartLabel]> ch-labels;
+    in property <bool> ch-empty: true;
+    in property <length> ch-top;
+    in property <length> ch-bottom;
+    callback chart-size(length, length);
+
+    // ---- data log --------------------------------------------------------------------------
+    in property <[RowData]> rows;
+    in property <int> rows-shown;
+    in property <int> fails;
+    in-out property <bool> fail-only;
+    in property <bool> autosave: true;
+    callback set-filter(bool);
+
+    // ---- forms -----------------------------------------------------------------------------
+    in property <[FieldData]> torque-fields;
+    in property <string> torque-target: "Not loaded yet";
+    in property <string> torque-note;
+    in property <bool> band-shown;
+    in property <float> band-pos;
+    in property <bool> band-ok;
+    in property <string> tool-limits;
+    in property <[Fact]> device;
+    in property <[FieldData]> controller-main;
+    in property <[FieldData]> controller-slots;
+    in property <[FieldData]> step-index;
+    in property <[FieldData]> step-main;
+    in property <[FieldData]> step-slots;
+    in property <[FieldData]> program-index;
+    in property <[FieldData]> program-main;
+    in property <[FieldData]> program-slots;
+    in property <[FieldData]> job-index;
+    in property <[FieldData]> job-main;
+    in property <[SeqRow]> job-seqs-a;
+    in property <[SeqRow]> job-seqs-b;
+    in property <string> controller-note;
+    in property <string> step-note;
+    in property <string> program-note;
+    in property <string> job-note;
+    in property <string> torque-note-tone;
+    in property <string> controller-note-tone;
+    in property <string> step-note-tone;
+    in property <string> program-note-tone;
+    in property <string> job-note-tone;
+    in property <string> step-unit-note;
+
+    // ---- connection ------------------------------------------------------------------------
+    in property <string> conn-mode: "serial";
+    in property <string> conn-port;
+    in property <string> conn-baud: "115200";
+    in property <string> conn-host;
+    in property <string> conn-tcpport;
+    in property <bool> conn-auto: true;
+    in property <[string]> ports;
+
+    // ---- console ---------------------------------------------------------------------------
+    in property <[LineData]> lines;
+    in property <[Count]> headers;
+    in-out property <bool> con-hide: true;
+    in-out property <bool> con-pause;
+    in-out property <bool> con-passive;
+
+    // ---- preferences -----------------------------------------------------------------------
+    in property <Prefs> prefs;
+    in-out property <string> picked-folder;
+    in property <int> picked-version;
+
+    // ---- callbacks to the service -----------------------------------------------------------
+    callback go(string);
+    callback sign-in(string, string);
+    callback sign-out();
+    callback cycle-theme();
+    callback scan(string);
+    callback global-key(string) -> bool;
+    callback answer(bool);
+    callback act(string);
+    callback field-edited(string, string, string);
+    callback seq-edited(int, string, string);
+    callback read-form(string);
+    callback write-form(string);
+    callback save-profile(string, string);
+    callback load-profile(string);
+    callback read-limits();
+    callback export(string);
+    callback set-autosave(bool);
+    callback list-ports();
+    callback connect(string, string, string, string, string, bool);
+    callback disconnect();
+    callback console-send(string, string);
+    callback console-options(bool, bool, bool);
+    callback console-clear();
+    callback preview-appearance(string, bool, string, int);
+    callback revert-appearance();
+    callback save-prefs(Prefs);
+    callback pick-folder(string);
+    callback open-folder(string);
+    callback change-password(string, string, string, string);
+    callback toast(string, string, string);
+    callback dismiss(int);
+}
