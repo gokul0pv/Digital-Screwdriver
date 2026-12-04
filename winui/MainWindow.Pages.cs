@@ -98,15 +98,6 @@ public sealed partial class MainWindow
 
     private void OnConnectionShortcut(object sender, RoutedEventArgs e) => Navigation.SelectedItem = ConnectionItem;
 
-    private async void OnThemeMenu(object sender, RoutedEventArgs e)
-    {
-        if (sender is MenuFlyoutItem { Tag: string theme })
-        {
-            ApplyTheme(theme);
-            await SendAsync(new { action = "appearance", theme });
-        }
-    }
-
     private async void OnSignIn(object sender, RoutedEventArgs e)
     {
         if (role.Length != 0)
@@ -410,6 +401,7 @@ public sealed partial class MainWindow
         var folder = Field("XML output folder", Pref("xml_dir"));
         var xml = Toggle("Save an XML log per part", "xml_enabled");
         var unassigned = Toggle("Include results without a barcode in XML", "xml_unassigned");
+        var hideNg = Toggle("Hide NG results in saved XML and CSV (Excel) files", "xml_hide_ng");
         var csv = Toggle("Auto-save CSV results", "csv_autosave");
         var theme = Choice("Theme", new[] { "System", "Light", "Dark" }, TitleCase(StateText("theme", Pref("theme"))));
         fieldControls["theme"] = theme;
@@ -431,7 +423,7 @@ public sealed partial class MainWindow
                 WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
                 if (await picker.PickSingleFolderAsync() is { } selected)
                     folder.Text = selected.Path;
-            }), xml, unassigned, csv }
+            }), xml, unassigned, hideNg, csv }
         }));
         body.Children.Add(Section("Appearance", new StackPanel { Spacing = 10, Children = { theme, blur } }));
         body.Children.Add(Buttons(
@@ -442,7 +434,7 @@ public sealed partial class MainWindow
                 {
                     barcode_len = length.Text, barcode_prefix = prefix.Text, barcode_enforce = validate.IsOn,
                     barcode_upper = upper.IsOn, xml_dir = folder.Text, xml_enabled = xml.IsOn,
-                    xml_unassigned = unassigned.IsOn, csv_autosave = csv.IsOn,
+                    xml_unassigned = unassigned.IsOn, xml_hide_ng = hideNg.IsOn, csv_autosave = csv.IsOn,
                     theme = Read(theme).ToLowerInvariant(), window_blur = blur.IsOn
                 }
             }), accent: true),

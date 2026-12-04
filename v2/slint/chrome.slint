@@ -171,20 +171,6 @@ export component Header inherits Rectangle {
             horizontal-stretch: 0;
             y: (parent.height - self.height) / 2;
             height: 2 * Theme.rem;
-            width: 2.4 * Theme.rem;
-            clicked => { Store.cycle-theme(); }
-            Icon {
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-                size: Theme.rem;
-                color: Theme.faint;
-                path: Store.theme == "dark" ? Icons.dark-theme : Store.theme == "light" ? Icons.light-theme : Icons.system-theme;
-            }
-        }
-        HeadButton {
-            horizontal-stretch: 0;
-            y: (parent.height - self.height) / 2;
-            height: 2 * Theme.rem;
             on: Store.role != "";
             clicked => {
                 if Store.role != "" {
@@ -225,6 +211,8 @@ component Tab inherits Rectangle {
     in property <string> icon;
     in property <bool> locked;
     in property <bool> show-label: true;
+    // every page has its own colour: the icon always, the label when it is open
+    in property <color> hue: Theme.blue;
     property <bool> current: Store.page == page;
     height: 2.2 * Theme.rem;
     border-radius: Theme.r-md;
@@ -239,14 +227,15 @@ component Tab inherits Rectangle {
         Icon {
             path: root.icon;
             size: 1.05 * Theme.rem;
-            color: root.current ? Theme.blue : ta.has-hover ? Theme.ink : Theme.subtle;
+            color: root.hue;
         }
         if root.show-label || root.current: Text {
             text: root.label;
             font-size: 0.9 * Theme.rem;
             font-weight: 600;
             vertical-alignment: center;
-            color: root.current ? Theme.blue : ta.has-hover ? Theme.ink : Theme.subtle;
+            color: root.current ? root.hue : ta.has-hover ? Theme.ink : Theme.subtle;
+            animate color { duration: Theme.t-fast; }
         }
         if root.locked: Icon {
             path: Icons.lock;
@@ -276,11 +265,14 @@ export component Tabs inherits Rectangle {
         width: self.target-w;
         y: 0.4 * Theme.rem;
         height: parent.height - 0.8 * Theme.rem;
+        property <color> hue: Store.page == "log" ? Theme.teal : Store.page == "torque" ? Theme.amber : Store.page == "engineering" ? Theme.pink
+            : Store.page == "connection" ? Theme.green : Store.page == "console" ? Theme.blue : Store.page == "preferences" ? Theme.pink : Theme.blue;
         border-radius: Theme.r-md;
-        background: Theme.blue-tint;
+        background: self.hue.with-alpha(0.16);
         border-width: 1px;
-        border-color: Theme.accent.with-alpha(0.35);
+        border-color: self.hue.with-alpha(0.55);
         animate x, width { duration: Theme.t-med; easing: ease-out; }
+        animate background, border-color { duration: Theme.t-med; }
     }
     row := HorizontalLayout {
         x: clamp(0.012 * Theme.win-width, 0.5 * Theme.rem, Theme.rem);
@@ -288,12 +280,12 @@ export component Tabs inherits Rectangle {
         spacing: 0.2 * Theme.rem;
         alignment: start;
         t1 := Tab { y: (parent.height - self.height) / 2; page: "dashboard"; label: "Live"; icon: Icons.dashboard; show-label: root.labels; }
-        t2 := Tab { y: (parent.height - self.height) / 2; page: "log"; label: "Results"; icon: Icons.data-log; show-label: root.labels; }
-        t3 := Tab { y: (parent.height - self.height) / 2; page: "torque"; label: "Torque"; icon: Icons.torque-setup; show-label: root.labels; locked: root.role == ""; }
-        t4 := Tab { y: (parent.height - self.height) / 2; page: "engineering"; label: "Controller"; icon: Icons.controller; show-label: root.labels; locked: root.role != "engineer"; }
-        t5 := Tab { y: (parent.height - self.height) / 2; page: "connection"; label: "Link"; icon: Icons.connection; show-label: root.labels; locked: root.role != "engineer"; }
+        t2 := Tab { y: (parent.height - self.height) / 2; page: "log"; label: "Results"; icon: Icons.data-log; hue: Theme.teal; show-label: root.labels; }
+        t3 := Tab { y: (parent.height - self.height) / 2; page: "torque"; label: "Torque"; icon: Icons.torque-setup; hue: Theme.amber; show-label: root.labels; locked: root.role == ""; }
+        t4 := Tab { y: (parent.height - self.height) / 2; page: "engineering"; label: "Controller"; icon: Icons.controller; hue: Theme.pink; show-label: root.labels; locked: root.role != "engineer"; }
+        t5 := Tab { y: (parent.height - self.height) / 2; page: "connection"; label: "Link"; icon: Icons.connection; hue: Theme.green; show-label: root.labels; locked: root.role != "engineer"; }
         t6 := Tab { y: (parent.height - self.height) / 2; page: "console"; label: "Frames"; icon: Icons.console; show-label: root.labels; locked: root.role != "engineer"; }
-        t7 := Tab { y: (parent.height - self.height) / 2; page: "preferences"; label: "Settings"; icon: Icons.preferences; show-label: root.labels; locked: root.role != "engineer"; }
+        t7 := Tab { y: (parent.height - self.height) / 2; page: "preferences"; label: "Settings"; icon: Icons.preferences; hue: Theme.pink; show-label: root.labels; locked: root.role != "engineer"; }
     }
 }
 

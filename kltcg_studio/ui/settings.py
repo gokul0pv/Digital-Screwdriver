@@ -123,10 +123,12 @@ class SettingsMixin:
         self.b_upper = tk.BooleanVar(value=self.cfg.get("barcode_upper", True))
         self.x_enabled = tk.BooleanVar(value=self.cfg.get("xml_enabled", True))
         self.x_unassigned = tk.BooleanVar(value=self.cfg.get("xml_unassigned", True))
+        self.x_hide_ng = tk.BooleanVar(value=self.cfg.get("xml_hide_ng", False))
         for txt, var in (("Enforce barcode format", self.b_enforce),
                          ("Force UPPERCASE", self.b_upper),
                          ("Write XML files", self.x_enabled),
-                         ("Capture records with no barcode", self.x_unassigned)):
+                         ("Capture records with no barcode", self.x_unassigned),
+                         ("Hide NG in saved XML and CSV (Excel) files", self.x_hide_ng)):
             ctk.CTkCheckBox(chks, text=txt, variable=var, fg_color=ACCENT_FILL,
                              border_color=BORDER, text_color=TEXT).pack(anchor="w", pady=2)
 
@@ -415,6 +417,7 @@ class SettingsMixin:
             "xml_dir": self.xml_dir_var.get().strip(),
             "xml_enabled": self.x_enabled.get(),
             "xml_unassigned": self.x_unassigned.get(),
+            "xml_hide_ng": self.x_hide_ng.get(),
         })
         ok, where = config.save_config(self.cfg)
         self.pref_note.configure(

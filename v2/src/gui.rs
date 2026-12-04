@@ -4,7 +4,7 @@
 //! The controller service runs on its own thread with the same JSON contract as `--stdio`.
 //! Its events are queued and handled on the UI thread in batches; the screens' callbacks become
 //! service requests. This module also keeps the state the old web page kept: drafts of the
-//! controller forms, the results, the console, toasts, the screwdriver replay and the chart.
+//! controller forms, the results, the console, toasts, the live screwdriver and the chart.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -262,7 +262,7 @@ fn drain(queue: &Arc<Queue>) {
     });
 }
 
-// ---- the screwdriver replay -----------------------------------------------------------------
+// ---- the live screwdriver --------------------------------------------------------------------
 
 #[derive(PartialEq, Clone, Copy)]
 enum Phase {
@@ -271,6 +271,9 @@ enum Phase {
     Done,
 }
 
+/// The screwdriver follows the controller: it starts turning on the first curve sample of a
+/// tightening, shows each live torque sample as it arrives, and stops the moment the result
+/// frame arrives. Nothing is replayed afterwards, so the window is never behind the tool.
 struct Driver {
     phase: Phase,
     turn: f64,
@@ -279,12 +282,20 @@ struct Driver {
     rpm: i32,
     run_start: Instant,
     last_frame: Instant,
-    run_ms: f64,
-    result_seen: bool,
+    /// when the latest curve sample arrived; a run with no samples for RUN_STALL ends
+    last_sample: Instant,
+    /// the controller's own time of the latest sample, seconds
+    curve_t: f64,
+    /// how long a tightening usually takes here (the previous result), for the sink depth
+    expect_s: f64,
+    /// the torque the run is heading for (the previous result or the set point)
+    ref_torque: Option<f64>,
     last_first: String,
-    replay: Vec<(f64, f64)>,
     glow_start: Option<Instant>,
 }
+
+/// A run whose samples stopped and whose result never came is ended after this long.
+const RUN_STALL: Duration = Duration::from_secs(4);
 
 impl Driver {
     fn new() -> Driver {
@@ -296,10 +307,11 @@ impl Driver {
             rpm: 0,
             run_start: Instant::now(),
             last_frame: Instant::now(),
-            run_ms: 900.0,
-            result_seen: false,
+            last_sample: Instant::now(),
+            curve_t: 0.0,
+            expect_s: 0.6,
+            ref_torque: None,
             last_first: String::new(),
-            replay: Vec::new(),
             glow_start: None,
         }
     }
@@ -372,7 +384,6 @@ struct Gui {
     preferences: Map<String, Value>,
     pending_prefs: Option<Map<String, Value>>,
     prefs_saved: bool,
-    picked_theme: Option<String>,
     system_dark: bool,
     motion: bool,
     // results
@@ -474,7 +485,7 @@ impl Gui {
                         }
                     }
                 }
-                self.set_curve(e.get("points").or_else(|| e.get("curve")));
+                self.set_curve(e.get("points").or_else(|| e.get("curve")), false);
                 if let Some(Value::Object(h)) = e.get("headers") {
                     self.set_headers(h);
                 }
@@ -489,7 +500,7 @@ impl Gui {
                 self.clear_rows();
                 self.last = None;
             }
-            "curve" => self.set_curve(e.get("points")),
+            "curve" => self.set_curve(e.get("points"), true),
             "frames" => {
                 if let Some(Value::Array(lines)) = e.get("lines") {
                     for l in lines {
@@ -801,9 +812,6 @@ impl Gui {
                 }
                 "theme" => {
                     let theme = text(value);
-                    if self.picked_theme.as_deref() == Some(theme.as_str()) {
-                        self.picked_theme = None;
-                    }
                     let mut p = Map::new();
                     p.insert("theme".into(), Value::String(theme));
                     self.apply_appearance(&p);
@@ -966,10 +974,8 @@ impl Gui {
         for (k, v) in prefs {
             current.insert(k.clone(), v.clone());
         }
-        let theme = self.picked_theme.clone().unwrap_or_else(|| {
-            let t = config::text(&current, "theme");
-            if t.is_empty() { self.st("theme", "system") } else { t }
-        });
+        let theme = config::text(&current, "theme");
+        let theme = if theme.is_empty() { self.st("theme", "system") } else { theme };
         let theme = if prefs.contains_key("theme") { config::text(prefs, "theme") } else { theme };
         let dark = theme == "dark" || (theme != "light" && self.system_dark);
         theme_g.set_dark(dark);
@@ -1010,6 +1016,7 @@ impl Gui {
             xml_dir: ss(&config::text(p, "xml_dir")),
             xml_enabled: Self::flag_of(p.get("xml_enabled"), true),
             xml_unassigned: Self::flag_of(p.get("xml_unassigned"), true),
+            xml_hide_ng: Self::flag_of(p.get("xml_hide_ng"), false),
             csv_autosave: Self::flag_of(self.st.get("csv_autosave").or(p.get("csv_autosave")), true),
             theme: ss(if theme.is_empty() { "system" } else { &theme }),
             motion: Self::flag_of(p.get("ui_motion"), true),
@@ -1033,7 +1040,7 @@ impl Gui {
         let values = json!({
             "barcode_len": len, "barcode_prefix": p.barcode_prefix.trim(), "barcode_enforce": p.barcode_enforce,
             "barcode_upper": p.barcode_upper, "xml_dir": p.xml_dir.trim(), "xml_enabled": p.xml_enabled,
-            "xml_unassigned": p.xml_unassigned, "csv_autosave": p.csv_autosave, "theme": p.theme.as_str(),
+            "xml_unassigned": p.xml_unassigned, "xml_hide_ng": p.xml_hide_ng, "csv_autosave": p.csv_autosave, "theme": p.theme.as_str(),
             "ui_motion": p.motion, "ui_scale": Self::scale_value(&p.scale), "ui_margin": p.margin.to_string(),
         });
         self.prefs_saved = true;
@@ -1237,7 +1244,8 @@ impl Gui {
     }
 
     // ---- live view ------------------------------------------------------------------------------------
-    fn set_curve(&mut self, points: Option<&Value>) {
+    /// `live`: samples streaming from the controller now (a snapshot after a reconnect is not).
+    fn set_curve(&mut self, points: Option<&Value>, live: bool) {
         let mut curve = Vec::new();
         if let Some(Value::Array(a)) = points {
             for p in a {
@@ -1251,25 +1259,25 @@ impl Gui {
             }
         }
         self.curve = curve;
-        self.curve_changed();
+        self.curve_changed(live);
     }
 
-    fn curve_changed(&mut self) {
+    fn curve_changed(&mut self, live: bool) {
         let first = self.curve.first().map(|(x, y)| format!("{},{}", x, y)).unwrap_or_default();
-        let d = &mut self.driver;
-        if !first.is_empty() && first != d.last_first && d.phase != Phase::Run {
-            // a new curve: the tool started
-            d.last_first = first.clone();
-            d.result_seen = false;
-            self.start_run();
-        } else if first != d.last_first {
-            d.last_first = first.clone();
-            d.replay = self.curve.clone();
-        } else if d.phase == Phase::Run {
-            d.replay = self.curve.clone(); // more samples of the same tightening
+        if first != self.driver.last_first {
+            self.driver.last_first = first.clone();
+            // a new curve: the tool started. The service always sends a tightening's curve
+            // before its result, so this never restarts a finished run.
+            if live && !first.is_empty() {
+                self.start_run();
+            }
         }
-        // the chart: a new tightening redraws with a short sweep
-        if first != self.chart_first && self.curve.len() > 2 {
+        if self.driver.phase == Phase::Run {
+            self.follow_curve();
+        }
+        // the chart: a curve that arrives all at once redraws with a short sweep; a live
+        // curve already grows sample by sample
+        if first != self.chart_first && self.curve.len() > 2 && self.driver.phase != Phase::Run {
             self.chart_first = first;
             if self.motion {
                 self.reveal = 0.0;
@@ -1280,37 +1288,50 @@ impl Gui {
             }
         } else {
             self.chart_first = first;
+            if self.driver.phase == Phase::Run {
+                self.reveal = 1.0;
+                self.reveal_start = None;
+            }
         }
         self.chart_key.clear();
     }
 
-    fn result_arrived(&mut self) {
-        self.driver.result_seen = true;
-        if self.driver.phase != Phase::Run {
-            self.start_run(); // no curve for this one: still show it turning
-        } else if self.driver.progress >= 1.0 || !self.motion {
-            self.finish_run();
+    /// The newest sample is what the tool is doing now.
+    fn follow_curve(&mut self) {
+        if let Some(&(t, tq)) = self.curve.last() {
+            let d = &mut self.driver;
+            d.shown = Some(tq);
+            d.curve_t = d.curve_t.max(t);
+            d.last_sample = Instant::now();
+            self.run_torque = d.shown;
         }
     }
 
+    fn result_arrived(&mut self) {
+        // the tightening is over: stop at once, whether or not a curve came with it
+        self.finish_run();
+    }
+
     fn start_run(&mut self) {
-        let seconds = parse_float(&self.metric("time").0);
+        let expect = parse_float(&self.metric("time").0).filter(|s| *s > 0.0).unwrap_or(0.6).clamp(0.2, 5.0);
+        let reference = self.last.as_ref().and_then(|r| parse_float(&r.torque)).filter(|v| *v > 0.0)
+            .or_else(|| parse_float(&self.metric("setpoint").0).filter(|v| *v > 0.0));
+        let now = Instant::now();
         let d = &mut self.driver;
-        d.replay = self.curve.clone();
-        d.run_ms = seconds.map(|s| s * 1000.0).unwrap_or(900.0).clamp(900.0, 2400.0);
-        d.run_start = Instant::now();
-        d.last_frame = d.run_start;
+        d.run_start = now;
+        d.last_frame = now;
+        d.last_sample = now;
+        d.curve_t = 0.0;
+        d.expect_s = expect;
+        d.ref_torque = reference;
         d.phase = Phase::Run;
         d.progress = 0.0;
         d.shown = Some(0.0);
+        d.rpm = 980;
         d.glow_start = None;
-        self.running = self.motion;
-        if !self.motion {
-            if self.driver.result_seen {
-                self.finish_run();
-            }
-            return;
-        }
+        self.running = true;
+        self.run_torque = Some(0.0);
+        // the frame timer also ends a run whose result never comes, so it runs with motion off
         self.animate();
     }
 
@@ -1336,30 +1357,31 @@ impl Gui {
         let mut busy = false;
         if self.driver.phase == Phase::Run {
             busy = true;
-            let final_torque = self.last.as_ref().and_then(|r| parse_float(&r.torque));
+            let motion = self.motion;
             let d = &mut self.driver;
-            let p = (now.duration_since(d.run_start).as_secs_f64() * 1000.0 / d.run_ms).clamp(0.0, 1.0);
-            d.progress = p;
-            let speed = 1.0 - 0.75 * p * p; // slows as torque builds
-            d.turn += now.duration_since(d.last_frame).as_secs_f64() * 9.0 * speed;
+            let dt = now.duration_since(d.last_frame).as_secs_f64();
             d.last_frame = now;
-            d.rpm = (980.0 * speed).round() as i32;
-            // replay the real curve if there is one, else an S-shaped climb to the result
-            if d.replay.len() > 1 {
-                let i = ((p * (d.replay.len() - 1) as f64).floor() as usize).min(d.replay.len() - 1);
-                d.shown = Some(d.replay[i].1);
-            } else if let Some(f) = final_torque {
-                d.shown = Some(f * p.powf(2.6));
+            // how deep the bit has gone: the controller's time if it is ahead, else ours
+            let t = d.curve_t.max(now.duration_since(d.run_start).as_secs_f64());
+            let goal = (t / d.expect_s).min(0.95);
+            d.progress = (d.progress + (goal - d.progress) * (dt * 14.0).min(1.0)).max(d.progress);
+            // slows as the live torque builds towards where it is heading
+            let load = match (d.shown, d.ref_torque) {
+                (Some(v), Some(r)) if r > 0.0 => (v / r).clamp(0.0, 1.0),
+                _ => d.progress,
+            };
+            let speed = 1.0 - 0.75 * load * load;
+            if motion {
+                d.turn += dt * 9.0 * speed;
             }
-            self.run_torque = d.shown;
-            if p >= 1.0 && d.result_seen {
-                self.finish_run();
-            } else if p >= 1.0 && now.duration_since(d.run_start).as_secs_f64() * 1000.0 > d.run_ms + 6000.0 {
-                // the result never came: stop turning
+            d.rpm = (980.0 * speed).round() as i32;
+            if now.duration_since(d.last_sample) > RUN_STALL {
+                // the samples stopped and the result never came: stop turning
                 d.phase = Phase::Idle;
                 d.rpm = 0;
                 self.running = false;
                 self.run_torque = None;
+                busy = false;
             }
         }
         if let Some(t0) = self.driver.glow_start {
@@ -1550,9 +1572,6 @@ impl Gui {
         store.set_program(ss(&self.st("program", "—")));
         store.set_device_id(ss(&self.st("device_id", "—")));
         store.set_role(ss(&self.role()));
-        if let Some(t) = &self.picked_theme {
-            store.set_theme(ss(t));
-        }
 
         // live: result
         let setp = self.metric("setpoint");
@@ -1814,22 +1833,6 @@ impl Gui {
         store.set_rows(ModelRc::from(model));
     }
 
-    fn cycle_theme(&mut self) {
-        const ORDER: [&str; 3] = ["system", "light", "dark"];
-        let current = self.picked_theme.clone().unwrap_or_else(|| {
-            let t = config::text(&self.preferences, "theme");
-            self.st("theme", if t.is_empty() { "system" } else { &t })
-        });
-        let i = ORDER.iter().position(|t| *t == current).unwrap_or(0);
-        let next = ORDER[(i + 1) % ORDER.len()].to_string();
-        // the click shows at once; the service confirms it a moment later
-        self.picked_theme = Some(next.clone());
-        let mut p = Map::new();
-        p.insert("theme".into(), Value::String(next.clone()));
-        self.apply_appearance(&p);
-        self.send(json!({"action": "appearance", "theme": next}));
-    }
-
     fn connect(&mut self, mode: &str, port: &str, baud: &str, host: &str, tcp: &str, auto: bool) {
         let values = json!({
             "conn_mode": if mode == "lan" { service::LAN } else { service::SERIAL },
@@ -1903,10 +1906,6 @@ fn wire(ui: &AppWindow) {
         }
     }));
     store.on_sign_out(|| with_gui(|g| g.send(json!({"action": "sign_out"}))));
-    store.on_cycle_theme(|| with_gui(|g| {
-        g.cycle_theme();
-        g.refresh();
-    }));
     store.on_scan(|code| with_gui(move |g| {
         let code = code.trim().to_string();
         if !code.is_empty() {
@@ -2072,7 +2071,6 @@ pub fn run(overrides: Map<String, Value>) {
         preferences: Map::new(),
         pending_prefs: None,
         prefs_saved: true,
-        picked_theme: None,
         system_dark: system,
         motion: ui.global::<Theme>().get_motion(),
         rows,

@@ -26,7 +26,7 @@ def load_config():
     cfg = {"salt": "", "pw_hash": "", "barcode_len": "11", "barcode_prefix": "FIC",
            "barcode_enforce": True, "barcode_upper": True,
            "xml_dir": os.path.join(DATA_DIR, "XMLFiles"), "xml_enabled": True,
-           "xml_unassigned": True}
+           "xml_unassigned": True, "xml_hide_ng": False}
     try:
         with open(CONFIG_PATH, encoding="utf-8") as fh:
             saved = json.load(fh)

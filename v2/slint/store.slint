@@ -79,6 +79,7 @@ export struct Prefs {
     xml-dir: string,
     xml-enabled: bool,
     xml-unassigned: bool,
+    xml-hide-ng: bool,
     csv-autosave: bool,
     theme: string,
     motion: bool,
@@ -250,7 +251,6 @@ export global Store {
     callback go(string);
     callback sign-in(string, string);
     callback sign-out();
-    callback cycle-theme();
     callback scan(string);
     callback global-key(string) -> bool;
     callback answer(bool);

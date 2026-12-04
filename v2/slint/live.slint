@@ -11,11 +11,25 @@ component Box inherits Rectangle {
     in property <string> title;
     in property <string> aside;
     in property <int> delay;
+    // each card has its own colour: the strip on top and the title
+    in property <color> hue: Theme.blue;
+    // a new result lights the border for a moment (a transition, not a loop: cheap on an i3)
+    in property <bool> flash;
+    in property <color> flash-color: hue;
     background: Theme.surface;
-    border-width: 1px;
-    border-color: Theme.line;
+    border-width: flash ? 2px : 1px;
+    border-color: flash ? flash-color : Theme.line;
     border-radius: Theme.r-xl;
-    animate background, border-color { duration: Theme.t-med; }
+    animate background { duration: Theme.t-med; }
+    animate border-color { duration: flash ? 90ms : Theme.t-slow + 300ms; }
+    Rectangle {
+        x: Theme.r-xl;
+        y: 0;
+        width: parent.width - 2 * Theme.r-xl;
+        height: 0.2 * Theme.rem;
+        border-radius: 0.1 * Theme.rem;
+        background: root.hue;
+    }
     VerticalLayout {
         padding-left: 0.9 * Theme.rem;
         padding-right: 0.9 * Theme.rem;
@@ -26,7 +40,7 @@ component Box inherits Rectangle {
             spacing: 0.5 * Theme.rem;
             Text {
                 text: root.title;
-                color: Theme.faint;
+                color: root.hue;
                 font-size: 0.72 * Theme.rem;
                 font-weight: 700;
                 letter-spacing: 0.12 * 0.72 * Theme.rem;
@@ -72,6 +86,23 @@ component Fact inherits HorizontalLayout {
 export component ResultPanel inherits Box {
     title: "LAST RESULT";
     aside: Store.last-head;
+    hue: Theme.blue;
+    property <int> beat: Store.pulse;
+    property <bool> lit;
+    changed beat => {
+        if Theme.motion {
+            root.lit = true;
+            unlit.running = false;
+            unlit.running = true;
+        }
+    }
+    unlit := Timer {
+        running: false;
+        interval: 500ms;
+        triggered => { root.lit = false; self.running = false; }
+    }
+    flash: lit;
+    flash-color: Theme.solid(Store.kind);
     HorizontalLayout {
         spacing: Theme.rem;
         vertical-stretch: 1;
@@ -197,6 +228,7 @@ export component ResultPanel inherits Box {
 
 export component PartPanel inherits Box {
     title: "PART";
+    hue: Theme.pink;
     aside: Store.screws-total > 0 ? "SCREW " + min(Store.screws-done + 1, Store.screws-total) + " / " + Store.screws-total : "";
     // the scan box takes the keyboard whenever no dialog is open
     property <int> focus-tick: Store.focus-tick;
@@ -387,7 +419,10 @@ export component PartPanel inherits Box {
 component LogRow inherits Rectangle {
     in property <RowData> item;
     in property <bool> first;
+    in property <bool> fresh;
     height: 2.1 * Theme.rem;
+    background: fresh ? Theme.tint(item.kind == "neutral" ? "reverse" : item.kind) : transparent;
+    animate background { duration: fresh ? 90ms : 900ms; }
     Rectangle {
         y: 0;
         height: 1px;
@@ -407,10 +442,12 @@ component LogRow inherits Rectangle {
                 width: st.preferred-width + 0.9 * Theme.rem;
                 height: st.preferred-height + 0.16 * Theme.rem;
                 border-radius: 0.3 * Theme.rem;
-                background: root.item.kind == "neutral" ? Theme.amber-tint : Theme.tint(root.item.kind);
+                // solid chips: white on a full colour reads on washed-out panels
+                background: Theme.solid-chips ? Theme.solid(root.item.kind == "neutral" ? "reverse" : root.item.kind)
+                    : root.item.kind == "neutral" ? Theme.amber-tint : Theme.tint(root.item.kind);
                 st := Text {
                     text: root.item.verdict;
-                    color: root.item.kind == "neutral" ? Theme.amber : Theme.tone(root.item.kind);
+                    color: Theme.solid-chips ? #ffffff : root.item.kind == "neutral" ? Theme.amber : Theme.tone(root.item.kind);
                     font-size: 0.72 * Theme.rem;
                     font-weight: 700;
                 }
@@ -422,6 +459,22 @@ component LogRow inherits Rectangle {
 export component LogPanel inherits Box {
     title: "RESULT LOG";
     aside: Store.log-count;
+    hue: Theme.teal;
+    // the newest row glows in its verdict colour, then fades
+    property <int> beat: Store.pulse;
+    property <bool> fresh;
+    changed beat => {
+        if Theme.motion {
+            root.fresh = true;
+            fade.running = false;
+            fade.running = true;
+        }
+    }
+    fade := Timer {
+        running: false;
+        interval: 700ms;
+        triggered => { root.fresh = false; self.running = false; }
+    }
     VerticalLayout {
         vertical-stretch: 1;
         HorizontalLayout {
@@ -446,6 +499,7 @@ export component LogPanel inherits Box {
                     for r[i] in Store.recent: LogRow {
                         item: r;
                         first: i == 0;
+                        fresh: i == 0 && root.fresh;
                     }
                 }
             }
@@ -463,6 +517,7 @@ export component LogPanel inherits Box {
 
 export component TracePanel inherits Box {
     title: "TORQUE TRACE" + (Store.unit != "" ? " · " + Store.unit.to-uppercase() : "");
+    hue: Theme.amber;
     aside: Store.peak-text;
     TorqueChart {
         vertical-stretch: 1;

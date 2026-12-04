@@ -39,8 +39,30 @@ class PartXml:
         os.replace(temp, self.path)
 
 
+STATUS_COLUMN = 8
+
+
+def is_ng(status):
+    """NG exactly like the counters: not OK / OKALL, and an N in the status."""
+    up = str(status).rstrip("_").upper()
+    return "OKALL" not in up and up != "OK" and "N" in up
+
+
 class RecordingMixin:
     """Saving results: CSV auto-save, XML per barcode, exports."""
+
+    def _hide_ng(self):
+        """Settings > XML > Hide NG: NG results stay on screen but never reach a saved
+        file (part XML, CSV auto-save, CSV/XML export)."""
+        return bool(self.cfg.get("xml_hide_ng", False))
+
+    def _saved_rows(self):
+        """The rows that go into a saved file. With NG hidden the No. column is
+        renumbered, so the file shows no gaps where NG results were."""
+        if not self._hide_ng():
+            return list(self.records)
+        kept = [row for row in self.records if not is_ng(row[STATUS_COLUMN])]
+        return [[i, *row[1:]] for i, row in enumerate(kept, 1)]
 
     def _browse_xml(self):
         from tkinter import filedialog
@@ -149,6 +171,21 @@ class RecordingMixin:
         self._csv_w = csv.writer(self._csv_fh)
         self._csv_w.writerow(self.COLUMNS)
         self._csv_fh.flush()
+        self._csv_rows = 0
+
+    def _write_csv_row(self, row):
+        """Auto-save one result. Hidden NG results are skipped; the No. column then
+        counts the rows of this file."""
+        if self._hide_ng():
+            if is_ng(row[STATUS_COLUMN]):
+                return
+        if not getattr(self, "_csv_fh", None):
+            self._open_csv()
+        self._csv_rows = getattr(self, "_csv_rows", 0) + 1
+        if self._hide_ng():
+            row = [self._csv_rows, *row[1:]]
+        self._csv_w.writerow(row)
+        self._csv_fh.flush()
 
     def _close_csv(self):
         fh = getattr(self, "_csv_fh", None)
@@ -177,7 +214,7 @@ class RecordingMixin:
         with open(path, "w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
             w.writerow(self.COLUMNS)
-            w.writerows(self.records)
+            w.writerows(self._saved_rows())
 
     def _export_xml(self):
         from tkinter import filedialog, messagebox
@@ -198,7 +235,7 @@ class RecordingMixin:
         keys = [c.replace(" ", "_").replace("/", "_") for c in self.COLUMNS]
         with open(path, "w", encoding="utf-8") as f:
             f.write('<?xml version="1.0" encoding="UTF-8"?>\n<LogEntries>\n')
-            for row in self.records:
+            for row in self._saved_rows():
                 f.write("  <LogEntry>\n")
                 for k, val in zip(keys, row):
                     f.write(f"    <{k}>{self._xesc(val)}</{k}>\n")

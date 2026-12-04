@@ -48,6 +48,33 @@ pub fn xesc(v: &str) -> String {
     v.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+const STATUS: usize = 8;
+
+/// NG exactly like the counters: not OK / OKALL, and an N in the status.
+pub fn is_ng(status: &str) -> bool {
+    let up = status.trim_end_matches('_').to_uppercase();
+    !up.contains("OKALL") && up != "OK" && up.contains('N')
+}
+
+/// The rows that go into a saved file. With NG hidden the No. column is renumbered, so the
+/// file shows no gaps where NG results were.
+pub fn saved_rows(records: &[Vec<Value>], hide_ng: bool) -> Vec<Vec<Value>> {
+    if !hide_ng {
+        return records.to_vec();
+    }
+    records.iter()
+        .filter(|row| !is_ng(&row.get(STATUS).map(cell).unwrap_or_default()))
+        .enumerate()
+        .map(|(i, row)| {
+            let mut row = row.clone();
+            if let Some(no) = row.first_mut() {
+                *no = Value::from(i + 1);
+            }
+            row
+        })
+        .collect()
+}
+
 pub fn cell(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
@@ -103,6 +130,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// An open auto-save CSV file.
 pub struct CsvLog {
     file: fs::File,
+    rows: usize,
 }
 
 impl CsvLog {
@@ -113,11 +141,16 @@ impl CsvLog {
         let mut file = fs::OpenOptions::new().create(true).write(true).truncate(true).open(&path)?;
         file.write_all(csv_row(&COLUMNS).as_bytes())?;
         file.flush()?;
-        Ok(CsvLog { file })
+        Ok(CsvLog { file, rows: 0 })
     }
 
-    pub fn write(&mut self, row: &[Value]) -> io::Result<()> {
-        let cells: Vec<String> = row.iter().map(cell).collect();
+    /// One result. `renumber` (NG hidden) makes the No. column count this file's rows.
+    pub fn write(&mut self, row: &[Value], renumber: bool) -> io::Result<()> {
+        self.rows += 1;
+        let mut cells: Vec<String> = row.iter().map(cell).collect();
+        if renumber && !cells.is_empty() {
+            cells[0] = self.rows.to_string();
+        }
         self.file.write_all(csv_row(&cells).as_bytes())?;
         self.file.flush()
     }
@@ -138,5 +171,30 @@ mod tests {
         assert_eq!(csv_row(&["a", "b,c", "d\"e"]), "a,\"b,c\",\"d\"\"e\"\r\n");
         assert_eq!(safe_name("AB/12 x"), "AB12x");
         assert_eq!(safe_name("///"), "SESSION");
+    }
+
+    #[test]
+    fn ng_is_the_counters_rule() {
+        for ok in ["OK", "OK___", "OKALL", "okall", ""] {
+            assert!(!is_ng(ok), "{ok}");
+        }
+        for ng in ["NG-F", "1NG-F", "NG", "ng-t"] {
+            assert!(is_ng(ng), "{ng}");
+        }
+    }
+
+    #[test]
+    fn hidden_ng_rows_are_dropped_and_renumbered() {
+        let row = |n: i64, status: &str| -> Vec<Value> {
+            let mut r: Vec<Value> = (0..15).map(|_| Value::from("x")).collect();
+            r[0] = Value::from(n);
+            r[STATUS] = Value::from(status);
+            r
+        };
+        let records = vec![row(1, "OK"), row(2, "1NG-F"), row(3, "OK"), row(4, "OKALL")];
+        assert_eq!(saved_rows(&records, false), records);
+        let kept = saved_rows(&records, true);
+        let summary: Vec<(String, String)> = kept.iter().map(|r| (cell(&r[0]), cell(&r[STATUS]))).collect();
+        assert_eq!(summary, vec![("1".into(), "OK".into()), ("2".into(), "OK".into()), ("3".into(), "OKALL".into())]);
     }
 }

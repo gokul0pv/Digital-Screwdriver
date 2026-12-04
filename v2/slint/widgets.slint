@@ -479,15 +479,16 @@ export component Pill inherits Rectangle {
     in property <length> font-size: 0.82 * Theme.rem;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    background: Theme.tint(kind);
+    property <bool> solid: Theme.solid-chips && kind != "neutral";
+    background: solid ? Theme.solid(kind) : Theme.tint(kind);
     border-width: 1px;
-    border-color: kind == "neutral" ? Theme.line-soft : Theme.tone(kind).with-alpha(0.35);
+    border-color: solid ? Theme.solid(kind) : kind == "neutral" ? Theme.line-soft : Theme.tone(kind).with-alpha(0.35);
     border-radius: self.height / 2;
     height: txt.preferred-height + 0.24 * Theme.rem;
     width: txt.preferred-width + 1.2 * Theme.rem;
     txt := Text {
         text: root.text;
-        color: Theme.tone(root.kind);
+        color: root.solid ? #ffffff : Theme.tone(root.kind);
         font-size: root.font-size;
         font-weight: 700;
     }
@@ -514,11 +515,21 @@ export component PageTitle inherits VerticalLayout {
 export component SectionTitle inherits HorizontalLayout {
     in property <string> text;
     in property <string> icon;
-    spacing: 0.45 * Theme.rem;
+    in property <color> hue: Theme.blue;
+    spacing: 0.55 * Theme.rem;
     alignment: start;
-    if icon != "": Icon {
-        path: root.icon;
-        size: 1.15 * Theme.rem;
+    if icon != "": Rectangle {
+        width: 1.9 * Theme.rem;
+        height: 1.9 * Theme.rem;
+        border-radius: Theme.r-md;
+        background: root.hue.with-alpha(0.16);
+        border-width: 1px;
+        border-color: root.hue.with-alpha(0.45);
+        Icon {
+            path: root.icon;
+            size: 1.1 * Theme.rem;
+            color: root.hue;
+        }
     }
     Text {
         text: root.text;

@@ -5,6 +5,7 @@ from ..protocol.constants import ANS108_START_SIGNAL, ANS108_TO_CMD103, CTRL_MAP
 from ..protocol.frames import clean_sn, fnum, g, req101_barcode
 from ..protocol.units import DATA100_TO_SETTING, wire_to_display
 from .feedback import GOOD
+from .recording import is_ng
 
 
 class ReceiverMixin:
@@ -209,15 +210,14 @@ class ReceiverMixin:
 
         try:
             if self.csv_autosave.get():
-                if not getattr(self, "_csv_fh", None):
-                    self._open_csv()
-                self._csv_w.writerow(row)
-                self._csv_fh.flush()
+                self._write_csv_row(row)
         except OSError as error:
             self._close_csv()
             self._scan_error(f"CSV logging failed: {error}")
         try:
-            self._append_xml(self._vendor_entry(p))
+            # Settings > XML > Hide NG: an NG result is shown but never saved
+            if not (self._hide_ng() and is_ng(status)):
+                self._append_xml(self._vendor_entry(p))
         except OSError as error:
             self._close_xml()
             self._scan_error(f"XML logging failed: {error}")

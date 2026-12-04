@@ -65,7 +65,7 @@ component BarcodeCard inherits Card {
         padding: Theme.pad;
         spacing: Theme.gap;
         alignment: start;
-        SectionTitle { text: "Barcodes"; icon: Icons.barcode; }
+        SectionTitle { text: "Barcodes"; icon: Icons.barcode; hue: Theme.pink; }
         HorizontalLayout {
             spacing: Theme.gap;
             Field {
@@ -91,12 +91,13 @@ component FilesCard inherits Card {
     in-out property <string> folder;
     in-out property <bool> xml;
     in-out property <bool> unassigned;
+    in-out property <bool> hide-ng;
     in-out property <bool> csv;
     VerticalLayout {
         padding: Theme.pad;
         spacing: Theme.gap;
         alignment: start;
-        SectionTitle { text: "Result files"; icon: Icons.folder; }
+        SectionTitle { text: "Result files"; icon: Icons.folder; hue: Theme.teal; }
         HorizontalLayout {
             spacing: 0.55 * Theme.rem;
             Field {
@@ -119,6 +120,7 @@ component FilesCard inherits Card {
         }
         Toggle { text: "Save one XML file per part"; hint: "<barcode>.xml in the vendor layout"; checked <=> root.xml; }
         Toggle { text: "Keep results without a barcode"; hint: "in NO-BARCODE.xml"; checked <=> root.unassigned; }
+        Toggle { text: "Hide NG results in saved files"; hint: "XML and CSV (Excel) keep OK results only"; checked <=> root.hide-ng; }
         Toggle { text: "Auto-save every result to CSV"; checked <=> root.csv; }
     }
 }
@@ -132,6 +134,7 @@ export component PrefsPage inherits Rectangle {
     property <string> folder: p.xml-dir;
     property <bool> xml: p.xml-enabled;
     property <bool> unassigned: p.xml-unassigned;
+    property <bool> hide-ng: p.xml-hide-ng;
     property <bool> csv: Store.autosave;
     property <string> theme: p.theme;
     property <bool> motion: p.motion;
@@ -152,6 +155,7 @@ export component PrefsPage inherits Rectangle {
             xml-dir: root.folder,
             xml-enabled: root.xml,
             xml-unassigned: root.unassigned,
+            xml-hide-ng: root.hide-ng,
             csv-autosave: root.csv,
             theme: root.theme,
             motion: root.motion,
@@ -211,6 +215,7 @@ export component PrefsPage inherits Rectangle {
                     folder <=> root.folder;
                     xml <=> root.xml;
                     unassigned <=> root.unassigned;
+                hide-ng <=> root.hide-ng;
                     csv <=> root.csv;
                 }
             }
@@ -224,13 +229,14 @@ export component PrefsPage inherits Rectangle {
                 folder <=> root.folder;
                 xml <=> root.xml;
                 unassigned <=> root.unassigned;
+                hide-ng <=> root.hide-ng;
                 csv <=> root.csv;
             }
                     Card {
                         VerticalLayout {
                             padding: Theme.pad;
                             spacing: Theme.gap;
-                            SectionTitle { text: "Appearance and display"; icon: Icons.appearance; }
+                            SectionTitle { text: "Appearance and display"; icon: Icons.appearance; hue: Theme.amber; }
                             // one row: label, control (all the same height, so their centres line up), hint
                             HorizontalLayout {
                                 spacing: 1.5 * Theme.rem;

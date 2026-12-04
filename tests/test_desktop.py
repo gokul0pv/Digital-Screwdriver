@@ -104,6 +104,31 @@ class ReceiveTest(unittest.TestCase):
             self.assertEqual([f for f in os.listdir(directory) if f.endswith(".xml")],
                              ["FIC00000001.xml"])
 
+    def test_hide_ng_exports(self):
+        with TemporaryDirectory() as directory, patch.object(config, "DATA_DIR", directory),                 patch.object(config, "CONFIG_PATH", os.path.join(directory, "settings.json")):
+            app = Desktop(lambda *args, **kwargs: None, {})
+            app.csv_autosave.set(False)
+            app.cfg.update(xml_enabled=False, xml_hide_ng=True)
+            fields = ["DATA100"] + [""] * 27
+            for n, status in enumerate(["OK___", "1NG-F", "OKALL"]):
+                fields[D100["count"]] = str(500 + n)
+                fields[D100["status"]] = status
+                app._on_rx(",".join(fields), "DATA100", False)
+            self.assertEqual(len(app.records), 3)
+            out = os.path.join(directory, "out.csv")
+            app.request({"action": "export_csv", "path": out})
+            lines = Path(out).read_text(encoding="utf-8").splitlines()[1:]
+            self.assertEqual([(line.split(",")[0], line.split(",")[8]) for line in lines],
+                             [("1", "OK"), ("2", "OKALL")])
+            out = os.path.join(directory, "out.xml")
+            app.request({"action": "export_xml", "path": out})
+            text = Path(out).read_text(encoding="utf-8")
+            self.assertEqual(text.count("<LogEntry>"), 2)
+            self.assertNotIn("NG", text)
+            app.records = app.records[1:2]          # only the NG one left
+            with self.assertRaisesRegex(ValueError, "hidden"):
+                app.request({"action": "export_csv", "path": out})
+
     def test_multi_screw_part_file_holds_one_count_cycle(self):
         """Like the vendor's FIC00000003.xml: every screw of the count (OK___, 1NG-F, ...,
         OKALL at 00/08) with the raw status; a result after OKALL is the next part's."""
@@ -344,6 +369,78 @@ class ServiceTest(unittest.TestCase):
             self.start(self.lan(silent.getsockname()[1]))
             self.until(lambda e: self.state.get("link", {}).get("status") == "error")
             self.assertIn("No KL-TCG reply", self.state["link"]["text"])
+
+    def scan_then_run(self, code, script):
+        self.send("scan", code=code)
+        self.until(lambda e: self.state.get("barcode") == code)
+        self.controller.script = list(script)
+        self.controller.tool_enabled = 1
+
+    def test_hide_ng_keeps_ng_out_of_saved_files(self):
+        """Settings > XML > Hide NG: NG results stay on screen and in the counters, but the
+        part XML and the CSV auto-save hold OK results only, numbered without gaps."""
+        self.controller.tool_enabled = 0            # no tightening until the part is scanned
+        self.start(dict(self.lan(), xml_hide_ng=True, csv_autosave=True, barcode_enforce=False))
+        self.assertIs(self.init["preferences"]["xml_hide_ng"], True)
+        self.online()
+        self.scan_then_run("PART-HIDE-1", [False, True, True, False, False])   # OK NG NG OK OKALL
+        rows = []
+        self.until(lambda e: e["event"] == "result" and rows.append(e["row"]) is None and len(rows) == 5,
+                   timeout=30)
+        statuses = [row[8] for row in rows]
+        self.assertEqual(statuses, ["OK", "NG-F", "NG-F", "OK", "OKALL"])
+        self.until(lambda e: self.state.get("counts", {}).get("NG") == 2)
+        self.stop()
+        xml = (Path(self.temp.name) / "XMLFiles" / "PART-HIDE-1.xml").read_bytes().decode("ascii")
+        self.assertEqual(xml.count("<LogEntry>"), 3)
+        self.assertNotIn("NG", xml)
+        self.assertTrue(xml.endswith("</LogEntry>\r\n</LogEntries>"))
+        csvs = sorted((Path(self.temp.name) / "logs").glob("kltcg_data_*.csv"))
+        self.assertEqual(len(csvs), 1)
+        lines = csvs[0].read_text(encoding="utf-8").splitlines()[1:]
+        self.assertEqual([line.split(",")[0] for line in lines], ["1", "2", "3"])
+        self.assertEqual([line.split(",")[8] for line in lines], ["OK", "OK", "OKALL"])
+
+    def test_hide_ng_off_saves_ng_as_before(self):
+        self.controller.tool_enabled = 0
+        self.start(dict(self.lan(), csv_autosave=True, barcode_enforce=False))
+        self.assertIs(self.init["preferences"]["xml_hide_ng"], False)
+        self.online()
+        self.scan_then_run("PART-SHOW-1", [False, True])
+        rows = []
+        self.until(lambda e: e["event"] == "result" and rows.append(e["row"]) is None and len(rows) == 2,
+                   timeout=30)
+        self.stop()
+        xml = (Path(self.temp.name) / "XMLFiles" / "PART-SHOW-1.xml").read_text(encoding="ascii")
+        self.assertEqual(xml.count("<LogEntry>"), 2)
+        self.assertIn("<Status>NG-F</Status>", xml)
+        csv_text = next((Path(self.temp.name) / "logs").glob("kltcg_data_*.csv")).read_text(encoding="utf-8")
+        self.assertIn(",NG-F,", csv_text)
+
+    def test_curve_streams_before_the_result(self):
+        """The window can only show the tool turning if each sample reaches it while the
+        tool turns: the first sample of a tightening must arrive well before its result."""
+        self.controller.script = [False, False, False]
+        self.start(dict(self.lan(), csv_autosave=False, xml_enabled=False))
+        self.online()
+        runs = []
+        first_sample = None
+
+        def watch(event):
+            nonlocal first_sample
+            now = time.monotonic()
+            if event["event"] == "curve" and event["points"] and first_sample is None:
+                first_sample = now
+            if event["event"] == "result":
+                self.assertIsNotNone(first_sample, "a result arrived with no curve before it")
+                runs.append(now - first_sample)
+                first_sample = None
+            return len(runs) == 3
+
+        self.until(watch, timeout=30)
+        # the simulator turns for 0.35-0.45 s; the first sample comes 1/10 into the run
+        for lead in runs:
+            self.assertGreater(lead, 0.2, runs)
 
 
 if __name__ == "__main__":

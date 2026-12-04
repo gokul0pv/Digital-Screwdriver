@@ -29,7 +29,9 @@ LAN = "Ethernet (TCP)"
 CONNECTION = dict(conn_mode=SERIAL, conn_port="", conn_baud="115200",
                   conn_host="", conn_tcpport="", auto_connect=True)
 PREFERENCES = ("barcode_len", "barcode_prefix", "barcode_enforce", "barcode_upper",
-               "xml_dir", "xml_enabled", "xml_unassigned", "csv_autosave", "theme", "window_blur")
+               "xml_dir", "xml_enabled", "xml_unassigned", "xml_hide_ng", "csv_autosave", "theme",
+               "window_blur")
+PREFERENCE_DEFAULTS = dict(csv_autosave=True, window_blur=True, xml_hide_ng=False)
 DEVICE_FIELDS = ("Device Time", "Device SN", "Tool SN", "Device ID", "Device Type",
                  "Operation Mode", "Tool Connected", "Tool Enabled", "Firmware",
                  "Tool Firmware", "Tool Stop Status", "Screw Count", "Job",
@@ -188,7 +190,7 @@ class Desktop(CommandsMixin, ReceiverMixin, RecordingMixin, TorqueMixin):
         units = {unit: dict(to_wire=to_wire(1, unit), from_wire=from_wire(1, unit),
                             decimals=decimals(unit)) for unit in SETTING_CODES}
         self.send("init", connection=self.link_prefs, forms=self.forms, units=units,
-                  preferences={k: self.cfg.get(k, True if k in ("csv_autosave", "window_blur") else "system")
+                  preferences={k: self.cfg.get(k, PREFERENCE_DEFAULTS.get(k, "system"))
                                for k in PREFERENCES})
         if self.link_prefs["auto_connect"]:
             self.connect()
@@ -635,6 +637,8 @@ class Desktop(CommandsMixin, ReceiverMixin, RecordingMixin, TorqueMixin):
         elif action in ("export_csv", "export_xml"):
             if not self.records:
                 raise ValueError("No results to export yet.")
+            if not self._saved_rows():
+                raise ValueError("Every result is NG and NG results are hidden from saved files.")
             (self._save_csv if action == "export_csv" else self._save_xml)(msg["path"])
             self.send("notice", title="Export complete", text=msg["path"], level="success")
         elif action == "csv_autosave":

@@ -61,7 +61,7 @@ pub fn load_config(path: &Path, data_dir: &Path) -> Map<String, Value> {
         "salt": "", "pw_hash": "", "barcode_len": "11", "barcode_prefix": "FIC",
         "barcode_enforce": true, "barcode_upper": true,
         "xml_dir": data_dir.join("XMLFiles").to_string_lossy(), "xml_enabled": true,
-        "xml_unassigned": true
+        "xml_unassigned": true, "xml_hide_ng": false
     }).as_object().cloned().unwrap_or_default();
     if let Ok(text) = fs::read_to_string(path) {
         if let Ok(Value::Object(saved)) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) {

@@ -66,6 +66,11 @@ class Controller:
         self.jobs = {1: {"tp": [1] + [0] * 49, "tr": [3] + [0] * 49,
                          "dir": 0, "power": 5, "rpm": 500}}
         self.formula = ["164", "-164", "0"]
+        # tests: a fixed list of NG (True) / OK (False) results, used before random ones;
+        # while it lasts there are no REQ101 barcode frames
+        self.script: list[bool] = []
+        # like the real controller: curve samples go out while the tool turns, not afterwards
+        self.stream = True
 
     # ---------------------------------------------------------------
     def send(self, line):
@@ -88,17 +93,23 @@ class Controller:
     def tightening(self):
         if not self.tool_enabled or self.error:
             return
-        if random.random() < 0.3:
+        scripted = bool(self.script)
+        if not scripted and random.random() < 0.3:
             self.send(fr("REQ101", f"SN{random.randint(10000, 99999)}-A",
                          self.tool_sn, self.dev_sn, 1))
             time.sleep(0.3)
-        ng = random.random() < 0.15
+        ng = self.script.pop(0) if scripted else random.random() < 0.15
         torque = random.uniform(2.6, 3.2) if not ng else random.uniform(0, 1)
         t = random.uniform(0.35, 0.45)
-        curve = "".join(
-            f"{{DATA101,{t * i / 10:06.3f},{torque * (i / 10) ** 3:06.2f},"
-            f"{random.randint(1000, 9999)},}}" for i in range(1, 11))
-        self.send(curve + "{DATA101,00.000,000.00}")
+        samples = [f"{{DATA101,{t * i / 10:06.3f},{torque * (i / 10) ** 3:06.2f},"
+                   f"{random.randint(1000, 9999)},}}" for i in range(1, 11)]
+        if self.stream:
+            for sample in samples:
+                time.sleep(t / 10)
+                self.send(sample)
+            self.send("{DATA101,00.000,000.00}")
+        else:
+            self.send("".join(samples) + "{DATA101,00.000,000.00}")
         if ng:
             status = "NG-F"
         else:

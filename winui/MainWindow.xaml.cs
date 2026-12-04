@@ -452,7 +452,7 @@ public sealed partial class MainWindow : Window
 
     private void OnShellSize(object sender, SizeChangedEventArgs e)
     {
-        // The status chip, theme and sign-in buttons need ~560 px beside the logo and title.
+        // The status chip and sign-in button need ~520 px beside the logo and title.
         BrandName.Visibility = e.NewSize.Width >= 760 ? Visibility.Visible : Visibility.Collapsed;
         LinkText.MaxWidth = e.NewSize.Width >= 650 ? 224 : 120;
     }

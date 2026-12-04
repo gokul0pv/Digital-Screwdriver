@@ -20,8 +20,8 @@ use crate::record::{self, CsvLog, PartXml, COLUMNS};
 pub const SERIAL: &str = "Serial (RS-232)";
 pub const LAN: &str = "Ethernet (TCP)";
 const CONNECTION_KEYS: [&str; 6] = ["conn_mode", "conn_port", "conn_baud", "conn_host", "conn_tcpport", "auto_connect"];
-const PREFERENCES: [&str; 13] = ["barcode_len", "barcode_prefix", "barcode_enforce", "barcode_upper",
-    "xml_dir", "xml_enabled", "xml_unassigned", "csv_autosave", "theme", "window_blur",
+const PREFERENCES: [&str; 14] = ["barcode_len", "barcode_prefix", "barcode_enforce", "barcode_upper",
+    "xml_dir", "xml_enabled", "xml_unassigned", "xml_hide_ng", "csv_autosave", "theme", "window_blur",
     "ui_motion", "ui_scale", "ui_margin"];
 const DEVICE_FIELDS: [&str; 16] = ["Device Time", "Device SN", "Tool SN", "Device ID", "Device Type",
     "Operation Mode", "Tool Connected", "Tool Enabled", "Firmware", "Tool Firmware",
@@ -493,6 +493,7 @@ impl Studio {
         for key in PREFERENCES {
             let default = match key {
                 "csv_autosave" | "window_blur" | "ui_motion" => Value::Bool(true),
+                "xml_hide_ng" => Value::Bool(false),
                 "ui_scale" => s("auto"),
                 "ui_margin" => s("0"),
                 _ => s("system"),
@@ -813,24 +814,32 @@ impl Studio {
             s(&prog),
         ];
         self.records.push(row.clone());
+        // the window must see the whole curve before the result that ends it: a result
+        // first, then its curve, would look like a new tightening starting
+        self.flush_curve();
         self.emit("result", json!({"row": row}));
 
-        if self.csv_autosave {
+        // Settings > XML > Hide NG: an NG result is shown but never reaches a saved file
+        let hidden = self.hide_ng() && record::is_ng(&status);
+        if self.csv_autosave && !hidden {
             let written = (|| -> std::io::Result<()> {
                 if self.csv.is_none() {
                     self.csv = Some(CsvLog::open(&self.log_dir)?);
                 }
-                self.csv.as_mut().map(|c| c.write(&row)).unwrap_or(Ok(()))
+                let renumber = self.hide_ng();
+                self.csv.as_mut().map(|c| c.write(&row, renumber)).unwrap_or(Ok(()))
             })();
             if let Err(e) = written {
                 self.csv = None;
                 self.scan_error(&format!("CSV logging failed: {}", reason(&e)));
             }
         }
-        let entry = self.vendor_entry(p);
-        if let Err(e) = self.append_xml(&entry) {
-            self.xml = None;
-            self.scan_error(&format!("XML logging failed: {}", reason(&e)));
+        if !hidden {
+            let entry = self.vendor_entry(p);
+            if let Err(e) = self.append_xml(&entry) {
+                self.xml = None;
+                self.scan_error(&format!("XML logging failed: {}", reason(&e)));
+            }
         }
         if up.contains("OKALL") && !self.barcode.is_empty() {
             self.part_complete();
@@ -1677,6 +1686,10 @@ impl Studio {
         Ok(())
     }
 
+    fn hide_ng(&self) -> bool {
+        config::flag(&self.cfg, "xml_hide_ng", false)
+    }
+
     fn refresh_counts(&mut self) {
         self.update("counts", json!({"OK": self.counts[0], "NG": self.counts[1], "OKALL": self.counts[2]}));
     }
@@ -2003,11 +2016,15 @@ impl Studio {
                 if self.records.is_empty() {
                     return Err("No results to export yet.".into());
                 }
+                let rows = record::saved_rows(&self.records, self.hide_ng());
+                if rows.is_empty() {
+                    return Err("Every result is NG and NG results are hidden from saved files.".into());
+                }
                 let path = text("path")?;
                 let result = if action == "export_csv" {
-                    record::save_csv(Path::new(&path), &self.records)
+                    record::save_csv(Path::new(&path), &rows)
                 } else {
-                    record::save_xml(Path::new(&path), &self.records)
+                    record::save_xml(Path::new(&path), &rows)
                 };
                 result.map_err(|e| format!("{}: {}", path, reason(&e)))?;
                 self.notice("Export complete", &path, "success");
@@ -2174,6 +2191,10 @@ impl Studio {
             let headers = self.headers.clone();
             self.emit("frames", json!({"lines": lines, "headers": headers}));
         }
+        self.flush_curve();
+    }
+
+    fn flush_curve(&mut self) {
         if self.curve_dirty {
             self.curve_dirty = false;
             let points: Vec<[f64; 2]> = self.curve.iter().copied().collect();
@@ -2479,6 +2500,85 @@ mod tests {
         assert_eq!(app.get("barcode"), "");
         assert!(app.get("scan_note").contains("scan the next part"));
         assert_eq!(app.records.len(), 10);
+    }
+
+    #[test]
+    fn hide_ng_keeps_ng_out_of_every_saved_file() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        app.log_dir = t.0.join("logs");
+        app.cfg.insert("xml_dir".into(), json!(t.0.to_string_lossy()));
+        app.cfg.insert("xml_hide_ng".into(), json!(true));
+        app.csv_autosave = true;
+        app.scan("FIC00000004").unwrap();
+        let cycle = [("OK___", "02/03"), ("1NG-F", "02/03"), ("NG-T", "02/03"), ("OK___", "01/03"), ("OKALL", "00/03")];
+        for (number, (status, screw)) in cycle.iter().enumerate() {
+            let count = format!("{:010}", 20001 + number);
+            app.on_rx(&frame(&vendor_fields(&count, status, screw, "")), "DATA100", false);
+        }
+        // on screen: every result, NG counted
+        assert_eq!(app.records.len(), 5);
+        assert_eq!(app.counts[1], 2);
+        // part XML: OK results only
+        let xml = std::fs::read_to_string(t.0.join("FIC00000004.xml")).unwrap();
+        assert_eq!(xml.matches("<LogEntry>").count(), 3);
+        assert!(!xml.contains("NG"));
+        assert!(xml.ends_with("</LogEntry>\r\n</LogEntries>"));
+        // CSV auto-save: OK results only, numbered 1..3 with no gaps
+        let csv_path = std::fs::read_dir(&app.log_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path())
+            .find(|p| p.extension().map(|x| x == "csv").unwrap_or(false)).unwrap();
+        app.csv = None;
+        let csv = std::fs::read_to_string(&csv_path).unwrap();
+        let rows: Vec<&str> = csv.lines().skip(1).collect();
+        assert_eq!(rows.len(), 3);
+        assert!(!csv.contains("NG"));
+        let numbers: Vec<&str> = rows.iter().map(|r| r.split(',').next().unwrap()).collect();
+        assert_eq!(numbers, vec!["1", "2", "3"]);
+        // exports
+        let out_csv = t.0.join("export.csv");
+        app.request(&json!({"action": "export_csv", "path": out_csv.to_string_lossy()})).unwrap();
+        let text = std::fs::read_to_string(&out_csv).unwrap();
+        assert_eq!(text.lines().count(), 4);
+        assert!(!text.contains("NG"));
+        let out_xml = t.0.join("export.xml");
+        app.request(&json!({"action": "export_xml", "path": out_xml.to_string_lossy()})).unwrap();
+        let text = std::fs::read_to_string(&out_xml).unwrap();
+        assert_eq!(text.matches("<LogEntry>").count(), 3);
+        assert!(!text.contains("NG"));
+        // switched off again: NG is saved as before
+        app.cfg.insert("xml_hide_ng".into(), json!(false));
+        app.request(&json!({"action": "export_csv", "path": out_csv.to_string_lossy()})).unwrap();
+        assert_eq!(std::fs::read_to_string(&out_csv).unwrap().matches("NG").count(), 2);
+    }
+
+    #[test]
+    fn export_with_only_hidden_ng_says_why() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        app.csv_autosave = false;
+        app.cfg.insert("xml_enabled".into(), json!(false));
+        app.cfg.insert("xml_hide_ng".into(), json!(true));
+        app.on_rx(&frame(&vendor_fields("0000030001", "1NG-F", "01/01", "")), "DATA100", false);
+        let path = t.0.join("x.csv");
+        let err = app.request(&json!({"action": "export_csv", "path": path.to_string_lossy()})).unwrap_err();
+        assert!(err.contains("hidden"), "{err}");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn the_curve_reaches_the_window_before_its_result() {
+        let t = temp();
+        let (mut app, events) = studio(&t.0);
+        app.csv_autosave = false;
+        app.cfg.insert("xml_enabled".into(), json!(false));
+        for (a, b) in [("00.040", "000.10"), ("00.080", "001.20"), ("00.000", "000.00")] {
+            app.on_rx(&format!("DATA101,{},{},1234,", a, b), "DATA101", false);
+        }
+        app.on_rx(&frame(&vendor_fields("0000040001", "OK___", "01/02", "")), "DATA100", false);
+        let names: Vec<String> = events.lock().unwrap().iter()
+            .map(|e| e.get("event").and_then(Value::as_str).unwrap_or("").to_string())
+            .filter(|n| n == "curve" || n == "result").collect();
+        assert_eq!(names, vec!["curve", "result"]);
     }
 
     #[test]
