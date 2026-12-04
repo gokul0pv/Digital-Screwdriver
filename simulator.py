@@ -296,8 +296,12 @@ def main():
     ap.add_argument("--port", type=int, default=7001)
     ap.add_argument("--interval", type=float, default=4.0)
     ap.add_argument("--error", default="", help="error code to report, e.g. 3")
+    ap.add_argument("--burst", action="store_true",
+                    help="send each curve all at once after the run (some controllers do)")
     a = ap.parse_args()
-    Controller(a.interval, a.error).serve(a.port)
+    c = Controller(a.interval, a.error)
+    c.stream = not a.burst
+    c.serve(a.port)
 
 
 if __name__ == "__main__":

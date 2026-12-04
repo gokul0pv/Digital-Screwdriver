@@ -135,7 +135,12 @@ export global Store {
     in property <float> target-pct;
     in property <bool> has-mark;
     in property <float> mark-pct;
+    // the marker follows a running (or played-back) tightening frame by frame
+    in property <bool> mark-live;
     in property <string> time-text: "—";
+    in property <string> set-text: "—";
+    in property <string> last-text: "—";
+    in property <string> screw-text: "—";
     in property <string> thread-text: "—";
     in property <string> unit-text: "—";
     in property <string> tool-text: "—";

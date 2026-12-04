@@ -83,6 +83,119 @@ component Fact inherits HorizontalLayout {
     }
 }
 
+// one of the six Studio tiles: a coloured tint, the icon on a solid badge, the name and the value.
+// A new result lights it in its own colour for a moment.
+component Tile inherits Rectangle {
+    in property <string> name;
+    in property <string> value;
+    in property <string> suffix;
+    in property <string> icon;
+    in property <color> tint;
+    in property <color> badge;
+    in property <bool> lit;
+    background: lit ? tint.mix(badge, 0.45) : tint;
+    border-radius: Theme.r-lg;
+    border-width: lit ? 2px : 1px;
+    border-color: lit ? badge.brighter(0.5) : tint.mix(Theme.line, 0.55);
+    animate background, border-color { duration: lit ? 90ms : Theme.t-slow + 400ms; }
+    VerticalLayout {
+        padding-left: 0.6 * Theme.rem;
+        padding-right: 0.6 * Theme.rem;
+        padding-top: 0.5 * Theme.rem;
+        padding-bottom: 0.45 * Theme.rem;
+        spacing: 0.25 * Theme.rem;
+        alignment: center;
+        HorizontalLayout {
+            spacing: 0.45 * Theme.rem;
+            Rectangle {
+                horizontal-stretch: 0;
+                width: 1.6 * Theme.rem;
+                height: self.width;
+                border-radius: Theme.r-sm;
+                background: root.badge;
+                Icon {
+                    path: root.icon;
+                    size: 1.05 * Theme.rem;
+                    color: #ffffff;
+                }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.name;
+                color: Theme.subtle;
+                font-size: 0.86 * Theme.rem;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        HorizontalLayout {
+            spacing: 0.3 * Theme.rem;
+            alignment: start;
+            Text {
+                text: root.value;
+                color: Theme.ink;
+                font-size: 1.35 * Theme.rem;
+                font-weight: 700;
+                vertical-alignment: bottom;
+                overflow: elide;
+            }
+            if root.suffix != "" && root.value != "—": VerticalLayout {
+                padding-bottom: 0.21 * (1.35 - 0.8) * Theme.rem;
+                Text {
+                    text: root.suffix;
+                    color: Theme.faint;
+                    font-size: 0.8 * Theme.rem;
+                    vertical-alignment: bottom;
+                }
+            }
+        }
+    }
+}
+
+struct TileData {
+    name: string,
+    value: string,
+    suffix: string,
+    icon: string,
+    tint: color,
+    badge: color,
+}
+
+// the six tiles in three columns (two when narrow), like KL-TCG Studio
+component Tiles inherits Rectangle {
+    in property <bool> lit;
+    // from the window, not this box: its own width depends on its height through the layout
+    property <int> cols: Theme.win-width > 560px ? 3 : 2;
+    property <int> rows: self.cols == 3 ? 2 : 3;
+    property <length> gap: 0.45 * Theme.rem;
+    property <length> tile-w: (self.width - (self.cols - 1) * self.gap) / self.cols;
+    property <length> tile-h: 4.7 * Theme.rem;
+    min-height: self.rows * self.tile-h + (self.rows - 1) * self.gap;
+    max-height: self.min-height;
+    property <[TileData]> tiles: [
+        { name: "Set torque", value: Store.set-text, suffix: Store.unit, icon: Icons.set-torque, tint: Theme.tile-pink, badge: Theme.badge-pink },
+        { name: "Last torque", value: Store.last-text, suffix: Store.unit, icon: Icons.last-torque, tint: Theme.tile-blue, badge: Theme.badge-blue },
+        { name: "Torque unit", value: Store.unit-text, suffix: "", icon: Icons.torque-unit, tint: Theme.tile-pink, badge: Theme.badge-pink },
+        { name: "Screw count", value: Store.screw-text, suffix: "", icon: Icons.screw-count, tint: Theme.tile-violet, badge: Theme.badge-violet },
+        { name: "Tightening time", value: Store.time-text, suffix: "", icon: Icons.time, tint: Theme.tile-teal, badge: Theme.badge-teal },
+        { name: "Thread", value: Store.thread-text, suffix: "", icon: Icons.thread, tint: Theme.tile-amber, badge: Theme.badge-amber },
+    ];
+    for t[i] in root.tiles: Tile {
+        x: Math.mod(i, root.cols) * (root.tile-w + root.gap);
+        y: floor(i / root.cols) * (root.tile-h + root.gap);
+        width: root.tile-w;
+        height: root.tile-h;
+        name: t.name;
+        value: t.value;
+        suffix: t.suffix;
+        icon: t.icon;
+        tint: t.tint;
+        badge: t.badge;
+        lit: root.lit;
+    }
+}
+
 export component ResultPanel inherits Box {
     title: "LAST RESULT";
     aside: Store.last-head;
@@ -103,12 +216,17 @@ export component ResultPanel inherits Box {
     }
     flash: lit;
     flash-color: Theme.solid(Store.kind);
+    VerticalLayout {
+    spacing: 0.7 * Theme.rem;
+    vertical-stretch: 1;
     HorizontalLayout {
         spacing: Theme.rem;
         vertical-stretch: 1;
         Driver {
-            min-width: 7.5 * Theme.rem;
-            max-height: 17 * Theme.rem;
+            min-width: 9 * Theme.rem;
+            min-height: 12 * Theme.rem;
+            max-height: 24 * Theme.rem;
+            vertical-stretch: 1;
             horizontal-stretch: 0.8;
         }
         VerticalLayout {
@@ -190,8 +308,8 @@ export component ResultPanel inherits Box {
                         border-radius: self.width / 2;
                         border-width: 3px;
                         border-color: Theme.surface;
-                        background: Store.kind == "running" ? Theme.accent : Store.kind == "pass" ? Theme.ok : Store.kind == "fail" ? Theme.ng : Theme.ink;
-                        animate x { duration: Store.kind == "running" ? 0ms : Theme.t-slow; easing: ease-out-back; }
+                        background: Store.kind == "running" || Store.mark-live ? Theme.accent : Store.kind == "pass" ? Theme.ok : Store.kind == "fail" ? Theme.ng : Theme.ink;
+                        animate x { duration: Store.mark-live ? 0ms : Theme.t-slow; easing: ease-out-back; }
                     }
                 }
             }
@@ -217,12 +335,11 @@ export component ResultPanel inherits Box {
             VerticalLayout {
                 padding-top: 0.8 * Theme.rem;
                 spacing: 0.35 * Theme.rem;
-                Fact { name: "Time"; value: Store.time-text; }
-                Fact { name: "Thread"; value: Store.thread-text; }
-                Fact { name: "Unit"; value: Store.unit-text; }
                 Fact { name: "Tool"; value: Store.tool-text; mono: true; }
             }
         }
+    }
+    Tiles { lit: root.lit; }
     }
 }
 
@@ -349,13 +466,14 @@ export component PartPanel inherits Box {
                     width: 1.7 * Theme.rem;
                     height: self.width;
                     border-radius: Theme.r-sm;
-                    background: done ? Theme.green-tint : Theme.inner;
+                    // done: green; the screw being driven now: blinking yellow; the rest: plain
+                    background: done ? Theme.green-tint : next ? Theme.amber-tint : Theme.inner;
                     border-width: next ? 2px : 1px;
-                    border-color: done ? Theme.green.with-alpha(0.3) : next ? (Theme.motion ? Theme.green.with-alpha(0.5 + 0.5 * cos(Theme.clock / 1.4s * 360deg)) : Theme.green) : Theme.line-soft;
+                    border-color: done ? Theme.green.with-alpha(0.3) : next ? (Theme.motion ? Theme.amber.with-alpha(0.45 + 0.55 * cos(Theme.clock / 1.4s * 360deg)) : Theme.amber) : Theme.line-soft;
                     animate background { duration: Theme.t-med; }
                     Text {
                         text: i + 1;
-                        color: parent.done ? Theme.green : parent.next ? Theme.ink : Theme.faint;
+                        color: parent.done ? Theme.green : parent.next ? Theme.amber : Theme.faint;
                         font-size: 0.72 * Theme.rem;
                         font-weight: 700;
                     }
@@ -526,31 +644,44 @@ export component TracePanel inherits Box {
 }
 
 export component LivePage inherits Rectangle {
-    property <bool> wide: Theme.win-width > 1100px;
+    property <bool> wide: Theme.win-width > 680px;
     property <length> gap: 0.6 * Theme.rem;
-    if root.wide: HorizontalLayout {
+    // top: the result (screwdriver, verdict, tiles) and the part; below: the trace and the log
+    // side by side. A window too short for both rows scrolls, like Studio's page.
+    if root.wide: Rectangle {
+      wide-fl := Flickable {
+        interactive: false;
+        content-height: wide.height;
+      wide := VerticalLayout {
+        width: wide-fl.width;
+        height: max(wide-fl.height, self.min-height);
         padding-left: clamp(0.01 * Theme.win-width, 0.5 * Theme.rem, 0.8 * Theme.rem);
         padding-right: self.padding-left;
         padding-top: root.gap;
         padding-bottom: root.gap;
         spacing: root.gap;
-        VerticalLayout {
-            horizontal-stretch: 2.35;
-            preferred-width: 1px;
+        HorizontalLayout {
             spacing: root.gap;
-            HorizontalLayout {
-                spacing: root.gap;
-                vertical-stretch: 0;
-                ResultPanel { horizontal-stretch: 1.35; preferred-width: 1px; }
-                PartPanel { horizontal-stretch: 1; preferred-width: 1px; }
-            }
-            TracePanel { vertical-stretch: 1; }
+            vertical-stretch: 1.3;
+            ResultPanel { horizontal-stretch: 1.75; preferred-width: 1px; }
+            PartPanel { horizontal-stretch: 1; preferred-width: 1px; }
         }
-        LogPanel {
-            horizontal-stretch: 0.95;
-            preferred-width: 1px;
-            min-width: 16 * Theme.rem;
+        HorizontalLayout {
+            spacing: root.gap;
+            vertical-stretch: 1;
+            min-height: 13 * Theme.rem;
+            TracePanel { horizontal-stretch: 1; preferred-width: 1px; }
+            LogPanel { horizontal-stretch: 1; preferred-width: 1px; min-width: 16 * Theme.rem; }
         }
+      }
+      }
+      ScrollBar {
+        x: parent.width - self.width;
+        height: parent.height;
+        content-y: wide-fl.content-y;
+        content-height: wide-fl.content-height;
+        visible-height: wide-fl.height;
+      }
     }
     if !root.wide: Rectangle {
         narrow-fl := Flickable {
@@ -560,15 +691,10 @@ export component LivePage inherits Rectangle {
                 width: root.width;
                 padding: root.gap;
                 spacing: root.gap;
-                if Theme.win-width > 680px: HorizontalLayout {
-                    spacing: root.gap;
-                    ResultPanel { horizontal-stretch: 1.3; }
-                    PartPanel { horizontal-stretch: 1; }
-                }
-                if Theme.win-width <= 680px: ResultPanel { }
-                if Theme.win-width <= 680px: PartPanel { }
-                TracePanel { height: max(14 * Theme.rem, root.height - 22 * Theme.rem); }
-                LogPanel { height: 22 * Theme.rem; }
+                ResultPanel { }
+                PartPanel { }
+                TracePanel { height: 16 * Theme.rem; }
+                LogPanel { height: 20 * Theme.rem; }
             }
         }
         ScrollBar {

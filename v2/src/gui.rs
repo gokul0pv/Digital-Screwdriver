@@ -292,6 +292,11 @@ struct Driver {
     ref_torque: Option<f64>,
     last_first: String,
     glow_start: Option<Instant>,
+    /// a curve that came all at once (with or just after its result) is played back over this
+    /// many seconds from this moment, so the tool is still seen turning
+    replay: Option<(Instant, f64)>,
+    /// when the latest result arrived
+    result_at: Option<Instant>,
 }
 
 /// A run whose samples stopped and whose result never came is ended after this long.
@@ -313,6 +318,8 @@ impl Driver {
             ref_torque: None,
             last_first: String::new(),
             glow_start: None,
+            replay: None,
+            result_at: None,
         }
     }
 }
@@ -405,6 +412,8 @@ struct Gui {
     chart_size: (f64, f64),
     reveal: f64,
     reveal_start: Option<Instant>,
+    /// how long the trace takes to draw itself, ms
+    reveal_ms: f64,
     chart_first: String,
     chart_key: String,
     animator: slint::Timer,
@@ -1269,6 +1278,15 @@ impl Gui {
             // a new curve: the tool started. The service always sends a tightening's curve
             // before its result, so this never restarts a finished run.
             if live && !first.is_empty() {
+                let late = self.driver.phase != Phase::Run
+                    && self.driver.result_at.map_or(false, |t| t.elapsed() < Duration::from_millis(700));
+                if late {
+                    // the controller sent the curve after the result: play it back now
+                    self.start_run();
+                    self.result_arrived();
+                    self.chart_key.clear();
+                    return;
+                }
                 self.start_run();
             }
         }
@@ -1281,6 +1299,7 @@ impl Gui {
             self.chart_first = first;
             if self.motion {
                 self.reveal = 0.0;
+                self.reveal_ms = 380.0;
                 self.reveal_start = Some(Instant::now());
                 self.animate();
             } else {
@@ -1308,8 +1327,53 @@ impl Gui {
     }
 
     fn result_arrived(&mut self) {
-        // the tightening is over: stop at once, whether or not a curve came with it
+        let now = Instant::now();
+        self.driver.result_at = Some(now);
+        // a controller that sends the whole curve in one burst with the result: the run lasted
+        // no time at all here, so play the curve back quickly (the result is already shown)
+        let span = self.curve.last().map(|p| p.0).unwrap_or(0.0);
+        let wall = now.duration_since(self.driver.run_start).as_secs_f64();
+        if self.motion && self.driver.phase == Phase::Run && self.curve.len() > 1 && span > 0.05 && wall < 0.5 * span {
+            let dur = span.clamp(0.45, 0.9);
+            let reference = self.last.as_ref().and_then(|r| parse_float(&r.torque)).filter(|v| *v > 0.0);
+            let d = &mut self.driver;
+            d.replay = Some((now, dur));
+            d.run_start = now;
+            d.last_frame = now;
+            d.last_sample = now;
+            d.curve_t = 0.0;
+            d.expect_s = dur;
+            d.progress = 0.0;
+            d.shown = Some(0.0);
+            if reference.is_some() {
+                d.ref_torque = reference;
+            }
+            // the result panel shows the result at once; only the tool and the trace play
+            self.running = false;
+            self.run_torque = None;
+            self.reveal = 0.0;
+            self.reveal_ms = dur * 1000.0;
+            self.reveal_start = Some(now);
+            self.chart_key.clear();
+            self.animate();
+            return;
+        }
+        // the tightening is over: stop at once
         self.finish_run();
+    }
+
+    /// The curve's torque at time t (seconds), straight lines between samples.
+    fn curve_at(&self, t: f64) -> f64 {
+        let c = &self.curve;
+        match c.iter().position(|p| p.0 >= t) {
+            None => c.last().map(|p| p.1).unwrap_or(0.0),
+            Some(0) => c[0].1 * if c[0].0 > 0.0 { (t / c[0].0).clamp(0.0, 1.0) } else { 1.0 },
+            Some(i) => {
+                let (a, b) = (c[i - 1], c[i]);
+                let f = if b.0 > a.0 { (t - a.0) / (b.0 - a.0) } else { 1.0 };
+                a.1 + (b.1 - a.1) * f
+            }
+        }
     }
 
     fn start_run(&mut self) {
@@ -1325,6 +1389,7 @@ impl Gui {
         d.expect_s = expect;
         d.ref_torque = reference;
         d.phase = Phase::Run;
+        d.replay = None;
         d.progress = 0.0;
         d.shown = Some(0.0);
         d.rpm = 980;
@@ -1338,6 +1403,7 @@ impl Gui {
     fn finish_run(&mut self) {
         let d = &mut self.driver;
         d.phase = Phase::Done;
+        d.replay = None;
         d.progress = 1.0;
         d.rpm = 0;
         if let Some(v) = self.last.as_ref().and_then(|r| parse_float(&r.torque)) {
@@ -1355,6 +1421,17 @@ impl Gui {
     fn tick(&mut self) {
         let now = Instant::now();
         let mut busy = false;
+        if let Some((t0, dur)) = self.driver.replay {
+            let f = now.duration_since(t0).as_secs_f64() / dur;
+            if f >= 1.0 {
+                self.finish_run();
+            } else {
+                let span = self.curve.last().map(|p| p.0).unwrap_or(0.0);
+                let v = self.curve_at(f * span);
+                self.driver.shown = Some(v);
+                self.driver.last_sample = now;
+            }
+        }
         if self.driver.phase == Phase::Run {
             busy = true;
             let motion = self.motion;
@@ -1390,7 +1467,7 @@ impl Gui {
             }
         }
         if let Some(t0) = self.reveal_start {
-            self.reveal = (now.duration_since(t0).as_secs_f64() * 1000.0 / 380.0).min(1.0);
+            self.reveal = (now.duration_since(t0).as_secs_f64() * 1000.0 / self.reveal_ms).min(1.0);
             if self.reveal < 1.0 {
                 busy = true;
             } else {
@@ -1587,7 +1664,16 @@ impl Gui {
         let hi = parse_float(&hi_text);
         let lo = parse_float(&lo_text);
         let torque = self.metric("torque");
-        let torque_value = if self.running { self.run_torque } else { parse_float(&torque.0) };
+        // the marker rides up with the tool: live samples, or the played-back curve
+        let replaying = self.driver.replay.is_some();
+        let torque_value = if self.running {
+            self.run_torque
+        } else if replaying {
+            self.driver.shown
+        } else {
+            parse_float(&torque.0)
+        };
+        store.set_mark_live(self.running || replaying);
         let torque_text = if self.running { format!("{:.3}", self.run_torque.unwrap_or(0.0)) } else { torque.0.clone() };
         let unit = if !torque.1.is_empty() {
             torque.1.clone()
@@ -1634,6 +1720,10 @@ impl Gui {
         let thread = self.metric("thread").0;
         store.set_thread_text(ss(&if thread == "—" { thread } else { format!("{} turns", thread) }));
         store.set_unit_text(ss(&self.metric("unit").0));
+        // the six tiles: set torque, last torque, unit, screw count, time, thread
+        store.set_set_text(ss(&setp.0));
+        store.set_last_text(ss(&torque.0));
+        store.set_screw_text(ss(&self.metric("screw").0));
         let tool = self.last.as_ref().map(|r| r.tool.to_string()).filter(|t| !t.is_empty())
             .unwrap_or_else(|| self.st("device/Tool SN", "—"));
         store.set_tool_text(ss(&tool));
@@ -2088,6 +2178,7 @@ pub fn run(overrides: Map<String, Value>) {
         driver: Driver::new(),
         chart_size: (0.0, 0.0),
         reveal: 1.0,
+        reveal_ms: 380.0,
         reveal_start: None,
         chart_first: String::new(),
         chart_key: String::new(),
