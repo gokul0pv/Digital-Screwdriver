@@ -2127,6 +2127,7 @@ fn wire(ui: &AppWindow) {
     store.on_act(|action| with_gui(move |g| match action.as_str() {
         "reset" => g.send(json!({"action": "reset"})),
         "clear" => g.send(json!({"action": "clear_results"})),
+        "reset-part" => g.send(json!({"action": "reset_part"})),
         _ => {}
     }));
     store.on_field_edited(|form, label, value| with_gui(move |g| {

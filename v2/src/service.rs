@@ -147,6 +147,21 @@ pub struct Studio {
     /// the last result saved by any run (logs/last_result.txt): the controller re-sends its last
     /// result when it missed the ack, e.g. right after the app or the link restarted
     saved_result: String,
+    /// the part file as it was before this barcode's operation (None: there was no file),
+    /// so Settings > Reset part can take back exactly what this operation wrote
+    xml_before: Option<Vec<u8>>,
+    /// the step values written back to the controller on each scan, by step number (cfg
+    /// "scan_program"): first the controller's own, then whatever the app last wrote
+    scan_program: Map<String, Value>,
+    /// the app has just written a step: the next read-back becomes the saved step
+    app_wrote_step: bool,
+    /// a scan wrote the step back; the first heartbeat after this time shows whether the
+    /// controller's count went back to the start (checked before any screw is driven)
+    restart_check: Option<Instant>,
+    /// a scan write is out: its ANS121 is not news for the operator
+    scan_write_sent: bool,
+    /// a part was scanned before the running step was read: write it once it is
+    scan_write_due: bool,
     barcode: String,
     curve: VecDeque<[f64; 2]>,
     curve_active: bool,
@@ -219,6 +234,7 @@ impl Studio {
         for (k, v) in overrides {
             link_prefs.insert(k, v);
         }
+        let scan_program = cfg.get("scan_program").and_then(Value::as_object).cloned().unwrap_or_default();
         let mut st = Studio {
             out,
             last_serial_port: config::text(&cfg, "last_serial_port"),
@@ -245,6 +261,12 @@ impl Studio {
             counts: [0; 3],
             last_device_count: None,
             saved_result,
+            xml_before: None,
+            scan_program,
+            app_wrote_step: false,
+            restart_check: None,
+            scan_write_sent: false,
+            scan_write_due: false,
             barcode: String::new(),
             curve: VecDeque::new(),
             curve_active: false,
@@ -636,8 +658,11 @@ impl Studio {
                     let n = self.headers.get(&hdr).and_then(Value::as_u64).unwrap_or(0) + 1;
                     self.headers.insert(hdr.clone(), json!(n));
                 }
+                let scan_ack = hdr == "ANS121" && std::mem::take(&mut self.scan_write_sent);
                 self.on_rx(&body, &hdr, truncated);
-                if !truncated && matches!(hdr.as_str(), "ANS103" | "ANS121" | "ANS122" | "ANS123") {
+                if scan_ack {
+                    self.set("write_status", "Scan write acknowledged");
+                } else if !truncated && matches!(hdr.as_str(), "ANS103" | "ANS121" | "ANS122" | "ANS123") {
                     self.set("write_status", &format!("{} acknowledged", hdr));
                     if hdr == "ANS121" && self.op_loaded {
                         self.op_loading = true;
@@ -758,6 +783,17 @@ impl Studio {
         self.set("device_id", g(p, DEVID));
         self.set("jobseq", &format!("{} / {}", g(p, JOB), g(p, SEQ)));
         self.watch_signals(g(p, TOOLEN) == "1", g(p, TOOLSTOP), g(p, r100::SCREW));
+        if self.restart_check.map(|t| Instant::now() >= t).unwrap_or(false) {
+            self.restart_check = None;
+            let screw = g(p, r100::SCREW).to_string();
+            let at_start = screw.split_once('/').and_then(|(a, b)| Some((a.trim().parse::<i64>().ok()?, b.trim().parse::<i64>().ok()?)))
+                .map(|(r, t)| if self.screw_style == "done" { r == 0 } else { r == t });
+            self.signal_event(&match at_start {
+                Some(true) => format!("Controller count is at the start after the scan write ({})", screw),
+                Some(false) => format!("Controller count did NOT restart after the scan write ({})", screw),
+                None => format!("Controller count after the scan write: not reported ({})", screw),
+            });
+        }
     }
 
     /// Settings-free I/O monitor: the controller reports what its inputs are doing (DISABLE,
@@ -828,6 +864,23 @@ impl Studio {
             self.engine.note(&line);
             return;
         }
+        // Settings > Barcodes > Barcode on: nothing counts until a part is scanned
+        if self.waiting_for_scan() {
+            let key = Self::result_key(p);
+            if Some(&key) == self.last_device_count.as_ref() {
+                return;
+            }
+            self.last_device_count = Some(key);
+            self.curve.clear();
+            self.curve_active = false;
+            let line = format!("SIGNAL result No. {} ({}) not counted: no barcode scanned",
+                               g(p, COUNT).trim_start_matches('0'), g(p, STATUS).trim_end_matches('_'));
+            self.cons(&line.replacen("SIGNAL ", "SIGNAL  ", 1));
+            self.engine.note(&line);
+            self.scan_error("Scan the part barcode first · that tightening was not counted");
+            self.notice("Scan the barcode first", "Nothing is counted or saved until the part barcode is scanned.", "warning");
+            return;
+        }
         let count = g(p, COUNT).to_string();
         let unit = torque_unit_name(g(p, TQUNIT)).unwrap_or(g(p, TQUNIT)).to_string();
         let status = g(p, STATUS).trim_end_matches('_').to_string();
@@ -896,6 +949,8 @@ impl Studio {
         }
         self.last_device_count = Some(key);
         self.curve_active = false;
+        // a screw before the next heartbeat: that heartbeat cannot show the restart any more
+        self.restart_check = None;
         self.saved_result = stamp;
         // best effort: without it a re-sent result is only recorded twice
         if std::fs::create_dir_all(&self.log_dir).is_ok() {
@@ -996,6 +1051,9 @@ impl Studio {
     }
 
     fn on_data101(&mut self, p: &[String]) {
+        if self.waiting_for_scan() {
+            return;
+        }
         let (t, tq) = (fnum(g(p, 1), 0.0), fnum(g(p, 2), 0.0));
         if self.curve_active && !self.curve.is_empty() && t == 0.0 && tq == 0.0 {
             return; // the controller terminates the curve with a zero pair
@@ -1018,14 +1076,22 @@ impl Studio {
             tool.clear();
         }
         let bc = req101_barcode(body, p, &tool).trim_end_matches('_').trim().to_string();
-        if !bc.is_empty() {
-            if bc != self.barcode || self.xml.is_none() {
-                self.open_xml(&bc);
+        let bc = match self.checked_barcode(&bc) {
+            Ok(Some(code)) => code,
+            Ok(None) => return,
+            Err(e) => {
+                self.signal_event(&format!("Controller barcode {} refused: {}", bc, e));
+                self.scan_error(&e);
+                return;
             }
-            self.barcode = bc.clone();
-            self.show_part(&bc);
-            self.set("scan_note", &format!("Part {} received from the controller", bc));
-            self.reset_screw_count();
+        };
+        match self.start_part(&bc) {
+            Ok(true) => self.set("scan_note", &format!("Part {} received from the controller", bc)),
+            Ok(false) => {}
+            Err(e) => {
+                self.signal_event(&format!("Controller barcode {} refused: {}", bc, e));
+                self.scan_error(&e);
+            }
         }
     }
 
@@ -1286,6 +1352,12 @@ impl Studio {
     }
 
     fn setpoint_step(&mut self, payload: &[String]) {
+        // the step the scans write back: what the app last wrote, else the controller's own
+        let step_no = fnum(g(payload, 1), 0.0) as i64;
+        if step_no > 0 && (self.app_wrote_step || !self.scan_program.contains_key(&step_no.to_string())) {
+            self.app_wrote_step = false;
+            self.remember_step(step_no, payload);
+        }
         self.setpoint = Some(Setpoint {
             prog: self.active_prog.unwrap_or(0),
             step: self.active_step.unwrap_or(0),
@@ -1299,6 +1371,13 @@ impl Studio {
             self.sp_wait = None;
         }
         self.show_setpoint();
+        // a part scanned before the step was known: write it now, unless screws were driven
+        if self.scan_write_due {
+            self.scan_write_due = false;
+            if !self.barcode.is_empty() && matches!(self.part_count, Some((0, _)) | None) {
+                self.rewrite_step_for_scan();
+            }
+        }
         if self.op_loading {
             self.op_loading = false;
             self.op_fill();
@@ -1486,7 +1565,11 @@ impl Studio {
     fn run_action(&mut self, action: Action) {
         match action {
             Action::Frame { frame, source } => {
-                self.engine.send_frame(&frame, source);
+                if frame.starts_with("{CMD121,") && self.engine.send_frame(&frame, source) {
+                    self.app_wrote_step = true;
+                } else if !frame.starts_with("{CMD121,") {
+                    self.engine.send_frame(&frame, source);
+                }
             }
             Action::JobWrite { first, second } => {
                 let mut fields = pc_stamp();
@@ -1514,6 +1597,7 @@ impl Studio {
                     self.engine.send_frame(&build("CMD121", &fields, tc), "write")
                 };
                 if ok {
+                    self.app_wrote_step = true;
                     self.set("torque/note", "Write sent. Waiting for controller read-back.");
                 }
             }
@@ -1758,6 +1842,7 @@ impl Studio {
     fn open_xml(&mut self, barcode: &str) {
         self.xml = None;
         self.xml_file_path.clear();
+        self.xml_before = None;
         if !config::flag(&self.cfg, "xml_enabled", true) {
             return;
         }
@@ -1768,6 +1853,7 @@ impl Studio {
             return;
         }
         let path = folder.join(format!("{}.xml", record::safe_name(barcode)));
+        self.xml_before = std::fs::read(&path).ok();
         self.xml_file_path = path.to_string_lossy().into_owned();
         self.xml = Some(PartXml { path });
     }
@@ -1784,6 +1870,8 @@ impl Studio {
         let done = std::mem::take(&mut self.barcode);
         self.xml = None;
         self.xml_file_path.clear();
+        self.xml_before = None;
+        self.scan_write_due = false;
         self.set("barcode", "");
         self.set("part_file", "");
         self.set("scan_note", &format!("{} complete · scan the next part", done));
@@ -1865,12 +1953,22 @@ impl Studio {
     }
 
     fn scan(&mut self, value: &str) -> Result<(), String> {
+        let Some(code) = self.checked_barcode(value)? else { return Ok(()) };
+        if self.start_part(&code)? {
+            self.set("scan_note", &format!("Active part · {}", code));
+        }
+        Ok(())
+    }
+
+    /// Settings > Barcodes rules (upper case, length, prefix), for the PC scanner and the
+    /// controller's own (REQ101) alike. Ok(None): nothing was scanned.
+    fn checked_barcode(&self, value: &str) -> Result<Option<String>, String> {
         let mut code = value.trim().to_string();
         if config::flag(&self.cfg, "barcode_upper", true) {
             code = code.to_uppercase();
         }
         if code.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         if config::flag(&self.cfg, "barcode_enforce", true) {
             let length = self.barcode_len()?;
@@ -1883,14 +1981,131 @@ impl Studio {
                 return Err(format!("Barcode must start with {}.", prefix));
             }
         }
-        if code != self.barcode || self.xml.is_none() {
-            self.open_xml(&code);
-            self.barcode = code.clone();
-            self.show_part(&code);
+        Ok(Some(code))
+    }
+
+    /// Settings > Barcodes > Barcode on and no part scanned yet: results are not counted.
+    fn waiting_for_scan(&self) -> bool {
+        config::flag(&self.cfg, "barcode_required", true) && self.barcode.is_empty()
+    }
+
+    /// Starts a part for a checked barcode. Interlock: while a part is open (its XML not
+    /// complete) no other barcode starts; scanning the open part again changes nothing.
+    /// Ok(false): that part was already open.
+    fn start_part(&mut self, code: &str) -> Result<bool, String> {
+        if !self.barcode.is_empty() {
+            if code == self.barcode {
+                self.set("scan_note", &format!("{} is already the active part", code));
+                return Ok(false);
+            }
+            let progress = match self.part_count {
+                Some((done, Some(total))) => format!(" ({} of {} screws done)", done, total),
+                Some((done, None)) => format!(" ({} screws done)", done),
+                None => String::new(),
+            };
+            return Err(format!("Part {}{} is not finished, its XML is not complete. Finish it, or reset it in Settings.",
+                               self.barcode, progress));
         }
-        self.set("scan_note", &format!("Active part · {}", code));
+        self.open_xml(code);
+        self.barcode = code.to_string();
+        self.show_part(code);
         self.reset_screw_count();
+        self.rewrite_step_for_scan();
+        Ok(true)
+    }
+
+    /// Settings > Reset part: stop the open part and take back its XML: the file goes back to
+    /// how it was before this operation (deleted when this operation created it).
+    fn reset_part(&mut self) -> Result<(), String> {
+        if self.barcode.is_empty() {
+            return Err("No part is in progress.".into());
+        }
+        let code = std::mem::take(&mut self.barcode);
+        let path = std::mem::take(&mut self.xml_file_path);
+        let before = self.xml_before.take();
+        self.xml = None;
+        self.part_count = None;
+        self.scan_write_due = false;
+        self.set("barcode", "");
+        self.set("part_file", "");
+        let mut what = "no XML file had been written".to_string();
+        if !path.is_empty() {
+            let file = Path::new(&path);
+            let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            match before {
+                Some(bytes) => {
+                    std::fs::write(file, bytes).map_err(|e| format!("{}: {}", path, reason(&e)))?;
+                    what = format!("{} put back as it was before this part", name);
+                }
+                None if file.exists() => {
+                    std::fs::remove_file(file).map_err(|e| format!("{}: {}", path, reason(&e)))?;
+                    what = format!("{} deleted", name);
+                }
+                None => {}
+            }
+        }
+        self.signal_event(&format!("Part {} reset in Settings · {}", code, what));
+        self.set("scan_note", &format!("{} reset · {} · scan the next part", code, what));
+        self.notice("Part reset", &format!("{}: {}.", code, what), "success");
         Ok(())
+    }
+
+    /// Settings > Barcodes > "Start the screw count again on each scan": the controller has no
+    /// command that restarts its count, but writing a step does (line log 2026-12-07: a step
+    /// write took it from 1/5 back to 5/5). So each scan writes the saved step back unchanged.
+    fn rewrite_step_for_scan(&mut self) {
+        if !config::flag(&self.cfg, "scan_reset_screws", true) {
+            return;
+        }
+        if self.require_connected().is_err() {
+            self.signal_event("Scan: controller offline, its screw count was not restarted");
+            return;
+        }
+        let Some(step) = self.active_step else {
+            self.signal_event("Scan: the running step is not read yet; it is written once read");
+            self.scan_write_due = true;
+            self.refresh_setpoint();
+            return;
+        };
+        if !self.scan_program.contains_key(&step.to_string()) {
+            if let Some(sp) = self.setpoint.clone().filter(|sp| sp.step == step) {
+                self.remember_step(step, &sp.readback);
+            }
+        }
+        let Some(fields) = self.scan_program.get(&step.to_string()).and_then(Value::as_array).cloned() else {
+            self.signal_event(&format!("Scan: step {} not read yet; it is written once read", step));
+            self.scan_write_due = true;
+            self.refresh_setpoint();
+            return;
+        };
+        let mut payload: Vec<String> = fields.iter().map(config::value_text).collect();
+        let tc = payload.last().map(|x| x.is_empty()).unwrap_or(false);
+        if tc {
+            payload.pop();
+        }
+        let mut frame = pc_stamp();
+        frame.extend(payload);
+        self.scan_write_due = false;
+        if self.engine.send_frame(&build("CMD121", &frame, tc), "scan write") {
+            self.scan_write_sent = true;
+            self.signal_event(&format!("Scan: step {} written back to restart the controller's screw count", step));
+            self.restart_check = Some(Instant::now() + Duration::from_millis(300));
+        }
+    }
+
+    /// Keep a step's values as the ones every scan writes back.
+    fn remember_step(&mut self, step: i64, readback: &[String]) {
+        let mut payload = strings(TS_TEMPLATE);
+        carry_readback(&mut payload, readback, "1", (1, 13));
+        payload[STEP_NO] = step.to_string();
+        let values: Vec<Value> = payload.iter().map(|v| s(v)).collect();
+        self.scan_program.insert(step.to_string(), Value::Array(values));
+        let mut change = Map::new();
+        change.insert("scan_program".into(), Value::Object(self.scan_program.clone()));
+        if let Err(e) = self.save_preferences(change) {
+            self.cons(&format!("Could not save the step for scans: {}", e));
+        }
+        self.cons(&format!("Step {} saved: each scan writes it back to the controller", step));
     }
 
     /// Settings > Barcodes > "Start the screw count again on each scan": the scanned part is
@@ -2175,6 +2390,10 @@ impl Studio {
                 }
             }
             "scan" => self.scan(&text("code")?)?,
+            "reset_part" => {
+                self.require("engineer")?;
+                self.reset_part()?;
+            }
             "clear_curve" => {
                 self.curve.clear();
                 self.curve_active = false;
@@ -2320,8 +2539,14 @@ impl Studio {
             Some(Inbox::Stop) => return false,
             Some(Inbox::Request(msg)) => {
                 if let Err(e) = self.request(&msg) {
+                    let action = msg.get("action").and_then(Value::as_str).unwrap_or("");
                     if e == "Invalid role or password." {
                         self.notice("Sign-in failed", &e, "error");
+                    } else if action == "scan" {
+                        self.scan_error(&e);
+                        self.write_error("Scan refused", &e);
+                    } else if action == "reset_part" {
+                        self.write_error("Reset part failed", &e);
                     } else {
                         self.write_error("Action failed", &e);
                     }
@@ -2563,6 +2788,8 @@ mod tests {
         let mut st = Studio::new(out, Map::new(), dir.join("settings.json"), dir.to_path_buf());
         // never the line's network share
         st.cfg.insert("xml_dir".into(), json!(dir.join("XMLFiles").to_string_lossy()));
+        // most tests feed results without a scan; the ones about the Barcode switch turn it on
+        st.cfg.insert("barcode_required".into(), json!(false));
         (st, events)
     }
 
@@ -2663,6 +2890,7 @@ mod tests {
         assert_eq!(app.get("device_id"), "001");
 
         app.scan("FIC00000002").unwrap();
+        app.reset_part().unwrap(); // a part is never left open for another: reset it first
         app.scan("FIC00000001").unwrap();
         app.on_rx(&frame(&vendor_fields("0000000102", "OKALL", "00/01", "0")), "DATA100", false);
         let text = std::fs::read_to_string(&path).unwrap();
@@ -2681,6 +2909,7 @@ mod tests {
         app.cfg.insert("xml_dir".into(), json!(t.0.to_string_lossy()));
         app.cfg.insert("xml_unassigned".into(), json!(false));
         app.cfg.insert("xml_hide_ng".into(), json!(false));
+        app.cfg.insert("barcode_required".into(), json!(true));
         app.scan("FIC00000003").unwrap();
         let mut cycle: Vec<(String, String)> = vec![("OK___".into(), "07/08".into()), ("1NG-F".into(), "07/08".into())];
         for n in (1..=6).rev() {
@@ -2698,9 +2927,9 @@ mod tests {
         assert!(text.contains("<Status>1NG-F</Status>"));
         assert!(text.ends_with("<Screw_count>00/08</Screw_count>\r\n<Tool_Stop_Status></Tool_Stop_Status>\r\n</LogEntry>\r\n</LogEntries>"));
         assert_eq!(app.get("barcode"), "");
-        // the result after OKALL had no scan: Barcode is on, so it is not saved
-        assert!(app.get("scan_note").starts_with("Not saved to XML"));
-        assert_eq!(app.records.len(), 10);
+        // the result after OKALL had no scan: Barcode is on, so it is not even counted
+        assert!(app.get("scan_note").starts_with("Scan the part barcode first"));
+        assert_eq!(app.records.len(), 9);
     }
 
     #[test]
@@ -2777,13 +3006,15 @@ mod tests {
         app.csv_autosave = false;
         app.cfg.insert("xml_dir".into(), json!(t.0.to_string_lossy()));
         // defaults: Barcode on, Hide NG on
+        app.cfg.remove("barcode_required");
         assert!(config::flag(&app.cfg, "barcode_required", true));
         assert!(app.hide_ng());
         app.on_rx(&frame(&vendor_fields("0000030001", "OK___", "02/03", "")), "DATA100", false);
         let xmls = std::fs::read_dir(&t.0).unwrap().filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().ends_with(".xml")).count();
         assert_eq!(xmls, 0);
-        assert!(app.get("scan_note").starts_with("Not saved to XML"));
+        assert!(app.get("scan_note").starts_with("Scan the part barcode first"));
+        assert!(app.records.is_empty());
         app.scan("FIC00000005").unwrap();
         app.on_rx(&frame(&vendor_fields("0000030002", "OK___", "01/03", "")), "DATA100", false);
         assert!(t.0.join("FIC00000005.xml").exists());
@@ -2828,6 +3059,76 @@ mod tests {
         app.cfg.insert("barcode_required".into(), json!(false));
         app.on_rx(&frame(&vendor_fields("0000030003", "OK___", "02/03", "")), "DATA100", false);
         assert!(t.0.join("NO-BARCODE.xml").exists());
+    }
+
+    #[test]
+    fn nothing_counts_before_a_scan_when_the_barcode_is_required() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        app.cfg.insert("barcode_required".into(), json!(true));
+        app.on_rx(&frame(&vendor_fields("0000050001", "OK___", "02/03", "")), "DATA100", false);
+        assert_eq!(app.records.len(), 0);
+        assert_eq!(app.counts, [0, 0, 0]);
+        app.scan("FIC00000011").unwrap();
+        app.on_rx(&frame(&vendor_fields("0000050002", "OK___", "02/03", "")), "DATA100", false);
+        assert_eq!(app.records.len(), 1);
+    }
+
+    #[test]
+    fn next_scan_waits_until_the_part_xml_is_complete() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        app.cfg.insert("barcode_required".into(), json!(true));
+        app.on_rx(&frame(&vendor_fields("0000060001", "OK___", "01/02", "")), "DATA100", false); // learns 2 screws
+        app.scan("FIC00000021").unwrap();
+        app.on_rx(&frame(&vendor_fields("0000060002", "OK___", "01/02", "")), "DATA100", false);
+        assert!(app.scan("FIC00000022").is_err());
+        assert!(app.scan("FIC00000021").is_ok()); // the open part again: no change
+        assert_eq!(app.part_count, Some((1, Some(2))));
+        app.on_rx(&frame(&vendor_fields("0000060003", "OKALL", "00/02", "")), "DATA100", false);
+        assert!(app.barcode.is_empty());
+        assert!(app.scan("FIC00000022").is_ok());
+    }
+
+    #[test]
+    fn reset_part_takes_back_only_this_operation() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        app.cfg.insert("barcode_required".into(), json!(true));
+        let xml = t.0.join("XMLFiles").join("FIC00000031.xml");
+        app.scan("FIC00000031").unwrap();
+        app.on_rx(&frame(&vendor_fields("0000070001", "OK___", "02/03", "")), "DATA100", false);
+        assert!(xml.exists());
+        app.reset_part().unwrap();
+        assert!(!xml.exists());
+        assert!(app.barcode.is_empty());
+        assert!(app.scan("FIC00000032").is_ok());
+        app.reset_part().unwrap();
+        // a barcode with an older file: the reset puts that file back untouched
+        std::fs::write(&xml, b"older").unwrap();
+        app.scan("FIC00000031").unwrap();
+        app.on_rx(&frame(&vendor_fields("0000070002", "OK___", "02/03", "")), "DATA100", false);
+        app.reset_part().unwrap();
+        assert_eq!(std::fs::read(&xml).unwrap(), b"older");
+    }
+
+    #[test]
+    fn a_step_read_back_is_kept_for_scans_until_the_app_writes_one() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        let rb = |tq: &str| -> Vec<String> {
+            ["1", "1", "******", "200", "2", "0.000", "5.0", tq, "1", "0.8", "999.9", "0.0", "12.67", "10.37", "+0", "10", "10", "0", "+0"]
+                .iter().map(|x| x.to_string()).collect()
+        };
+        app.setpoint_step(&rb("11.52"));
+        let saved = |app: &Studio| app.scan_program["1"][7].as_str().unwrap().to_string();
+        assert_eq!(saved(&app), "11.52");
+        app.setpoint_step(&rb("9.22")); // changed on the controller: scans keep the saved step
+        assert_eq!(saved(&app), "11.52");
+        app.app_wrote_step = true; // written from the app: that becomes the saved step
+        app.setpoint_step(&rb("9.22"));
+        assert_eq!(saved(&app), "9.22");
+        assert_eq!(app.scan_program["1"].as_array().unwrap().len(), 21);
     }
 
     #[test]

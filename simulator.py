@@ -96,7 +96,8 @@ class Controller:
         return fr("REQ100", 0, 0, self.settings["id"], self.tool_sn,
                   self.dev_sn, self.settings["op"], 0, f"{self.job:02d}",
                   f"{self.seq:02d}", 1, f"{self.program:02d}", 0, "00000000",
-                  "2.010", "1.005", self.tool_enabled, err, "0")
+                  "2.010", "1.005", self.tool_enabled, err,
+                  f"{self.screw_left}/{self.screw_total}", 1)  # screw count as the real heartbeat sends it
 
     def tightening(self):
         if not self.tool_enabled or self.error:
@@ -175,6 +176,8 @@ class Controller:
             self.read_block(int(p[1]), int(p[2]))
         elif hdr == "CMD121":
             self.steps[int(p[1])] = p[2:18]
+            # the real controller starts its screw count again after a step write (line log 2026-12-07)
+            self.screw_left = self.screw_total
             self.send(fr("ANS121", 1))
         elif hdr == "CMD122":
             n = int(p[1])

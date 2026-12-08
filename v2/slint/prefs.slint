@@ -88,7 +88,7 @@ component BarcodeCard inherits Card {
         }
         Toggle { text: "Check barcodes before a part starts"; checked <=> root.enforce; }
         Toggle { text: "Change barcodes to upper case"; checked <=> root.upper; }
-        Toggle { text: "Start the screw count again on each scan"; hint: "the app counts each scanned part from screw 1"; checked <=> root.reset-screws; }
+        Toggle { text: "Start the screw count again on each scan"; hint: "writes the saved step back to the controller, so its count starts from screw 1"; checked <=> root.reset-screws; }
     }
 }
 
@@ -125,6 +125,31 @@ component FilesCard inherits Card {
         Toggle { text: "Save one XML file per part"; hint: "<barcode>.xml in the vendor layout"; checked <=> root.xml; }
         Toggle { text: "Hide NG results in saved files"; hint: "XML and CSV (Excel) keep OK results only"; checked <=> root.hide-ng; }
         Toggle { text: "Auto-save every result to CSV"; checked <=> root.csv; }
+        Rectangle { height: 1px; background: Theme.line; }
+        // the part being driven now: a new scan waits until its XML is complete
+        HorizontalLayout {
+            spacing: Theme.gap;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 0.2 * Theme.rem;
+                Label { text: "Ongoing part"; }
+                Text {
+                    text: Store.barcode == "" ? "None · scan a barcode on the Live screen" : Store.barcode + "  ·  next scan waits until its XML is complete";
+                    color: Store.barcode == "" ? Theme.subtle : Theme.ink;
+                    font-size: 0.85 * Theme.rem;
+                    wrap: word-wrap;
+                }
+            }
+            Button {
+                y: (parent.height - self.height) / 2;
+                variant: "danger";
+                icon: Icons.trash;
+                text: "Reset part";
+                enabled: Store.barcode != "";
+                clicked => { Store.ask-action = "reset-part"; }
+            }
+        }
     }
 }
 

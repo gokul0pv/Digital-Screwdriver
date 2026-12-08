@@ -28,7 +28,9 @@ EXE = Path(os.environ.get("KLTCG_V2_EXE") or ROOT / "v2" / "target" / "debug" / 
 class RustServiceTest(ServiceTest):
     def start(self, preferences):
         # results stay in the temp folder, never the line's network share
-        preferences = dict(xml_dir=os.path.join(self.temp.name, "XMLFiles"), defaults_rev=1, **preferences)
+        # these tests feed results without a scan: Barcode off unless a test turns it on
+        preferences = {"xml_dir": os.path.join(self.temp.name, "XMLFiles"), "defaults_rev": 1,
+                       "barcode_required": False, **preferences}
         self.config.write_text(json.dumps(preferences), encoding="utf-8")
         env = dict(os.environ, KLTCG_CONFIG_PATH=str(self.config), KLTCG_DATA_DIR=self.temp.name)
         self.process = subprocess.Popen(

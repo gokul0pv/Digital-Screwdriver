@@ -27,7 +27,7 @@ fn home() -> PathBuf {
         .map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// logs/ and XMLFiles/ live here: next to SmartScrewDriver.exe, wherever it was saved, so the raw
+/// logs/ and XMLFiles/ live here: next to KltcgStudio.exe, wherever it was saved, so the raw
 /// controller log is easy to find and copy. Only when that folder cannot be written (a plain
 /// Program Files install without the setup's folder rights) does it fall back to
 /// %LOCALAPPDATA%\KltcgStudio.

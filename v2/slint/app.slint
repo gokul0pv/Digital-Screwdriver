@@ -232,21 +232,22 @@ export component AppWindow inherits Window {
 
         if Store.ask-action != "": DialogFrame {
             property <bool> reset: Store.ask-action == "reset";
-            title: self.reset ? "Reset counters?" : "Clear the data log?";
-            icon: self.reset ? Icons.reset : Icons.clear;
+            property <bool> part: Store.ask-action == "reset-part";
+            title: self.part ? "Reset the ongoing part?" : self.reset ? "Reset counters?" : "Clear the data log?";
+            icon: self.part ? Icons.trash : self.reset ? Icons.reset : Icons.clear;
             tone: "danger";
             close => { root.answer-ask(false); }
             DialogBody {
                 Caption {
-                    text: Store.ask-action == "reset" ? "OK, NG and OK ALL go back to 0. Saved results stay in the results log." : "The view is emptied. Files already saved on disk stay.";
+                    text: Store.ask-action == "reset-part" ? "Part " + Store.barcode + " is stopped and its XML file is deleted. The next barcode can be scanned." : Store.ask-action == "reset" ? "OK, NG and OK ALL go back to 0. Saved results stay in the results log." : "The view is emptied. Files already saved on disk stay.";
                 }
             }
             DialogFooter {
                 Button { variant: "ghost"; text: "Cancel"; clicked => { root.answer-ask(false); } }
                 Button {
                     variant: "danger";
-                    icon: Store.ask-action == "reset" ? Icons.reset : Icons.clear;
-                    text: Store.ask-action == "reset" ? "Reset" : "Clear";
+                    icon: Store.ask-action == "reset-part" ? Icons.trash : Store.ask-action == "reset" ? Icons.reset : Icons.clear;
+                    text: Store.ask-action == "reset-part" ? "Reset part" : Store.ask-action == "reset" ? "Reset" : "Clear";
                     clicked => { root.answer-ask(true); }
                 }
             }
