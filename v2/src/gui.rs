@@ -297,7 +297,31 @@ struct Driver {
     replay: Option<(Instant, f64)>,
     /// when the latest result arrived
     result_at: Option<Instant>,
+    /// that result came with its curve
+    result_curve: bool,
+    /// the playback has no curve: a climb to the result torque
+    synthetic: bool,
 }
+
+/// A finished tightening plays on the tool over this long (its own time, clamped): short
+/// enough to keep up with the line, long enough to be seen.
+const PLAY_MIN: f64 = 0.3;
+const PLAY_MAX: f64 = 0.55;
+
+/// A trace for a result that came without a curve: a quick run-down, then the climb to the
+/// final torque as the screw seats, over the result's fastening time.
+fn modeled_curve(ftime: f64, torque: f64) -> Vec<(f64, f64)> {
+    const N: usize = 48;
+    (0..=N).map(|i| {
+        let u = i as f64 / N as f64;
+        let seat = ((u - 0.55) / 0.45).clamp(0.0, 1.0);
+        let v = 0.06 * u + 0.94 * seat * seat * (3.0 - 2.0 * seat);
+        (ftime * u, torque * v)
+    }).collect()
+}
+
+/// A curve that starts this soon after a result without one belongs to that result.
+const LATE_CURVE: Duration = Duration::from_secs(3);
 
 /// A run whose samples stopped and whose result never came is ended after this long.
 const RUN_STALL: Duration = Duration::from_secs(4);
@@ -320,6 +344,8 @@ impl Driver {
             glow_start: None,
             replay: None,
             result_at: None,
+            result_curve: true,
+            synthetic: false,
         }
     }
 }
@@ -415,7 +441,15 @@ struct Gui {
     /// how long the trace takes to draw itself, ms
     reveal_ms: f64,
     chart_first: String,
+    /// which tightening the curve belongs to (the service's curve number)
+    curve_key: String,
     chart_key: String,
+    /// the trace is modelled from the result (no curve from the controller over LAN)
+    modeled: bool,
+    modeled_n: u64,
+    /// the signal list last pushed to the window (only a change rebuilds it)
+    io_events_n: usize,
+    io_events_top: Option<String>,
     animator: slint::Timer,
     // toasts
     toasts: Rc<VecModel<ToastData>>,
@@ -494,7 +528,7 @@ impl Gui {
                         }
                     }
                 }
-                self.set_curve(e.get("points").or_else(|| e.get("curve")), false);
+                self.set_curve(e.get("points").or_else(|| e.get("curve")), e.get("curve_id"), false);
                 if let Some(Value::Object(h)) = e.get("headers") {
                     self.set_headers(h);
                 }
@@ -509,7 +543,7 @@ impl Gui {
                 self.clear_rows();
                 self.last = None;
             }
-            "curve" => self.set_curve(e.get("points"), true),
+            "curve" => self.set_curve(e.get("points"), e.get("id"), true),
             "frames" => {
                 if let Some(Value::Array(lines)) = e.get("lines") {
                     for l in lines {
@@ -1022,10 +1056,12 @@ impl Gui {
             barcode_prefix: ss(&config::text(p, "barcode_prefix")),
             barcode_enforce: Self::flag_of(p.get("barcode_enforce"), true),
             barcode_upper: Self::flag_of(p.get("barcode_upper"), true),
+            barcode_required: Self::flag_of(p.get("barcode_required"), true),
+            scan_reset_screws: Self::flag_of(p.get("scan_reset_screws"), true),
             xml_dir: ss(&config::text(p, "xml_dir")),
             xml_enabled: Self::flag_of(p.get("xml_enabled"), true),
             xml_unassigned: Self::flag_of(p.get("xml_unassigned"), true),
-            xml_hide_ng: Self::flag_of(p.get("xml_hide_ng"), false),
+            xml_hide_ng: Self::flag_of(p.get("xml_hide_ng"), true),
             csv_autosave: Self::flag_of(self.st.get("csv_autosave").or(p.get("csv_autosave")), true),
             theme: ss(if theme.is_empty() { "system" } else { &theme }),
             motion: Self::flag_of(p.get("ui_motion"), true),
@@ -1048,7 +1084,7 @@ impl Gui {
         }
         let values = json!({
             "barcode_len": len, "barcode_prefix": p.barcode_prefix.trim(), "barcode_enforce": p.barcode_enforce,
-            "barcode_upper": p.barcode_upper, "xml_dir": p.xml_dir.trim(), "xml_enabled": p.xml_enabled,
+            "barcode_upper": p.barcode_upper, "barcode_required": p.barcode_required, "scan_reset_screws": p.scan_reset_screws, "xml_dir": p.xml_dir.trim(), "xml_enabled": p.xml_enabled,
             "xml_unassigned": p.xml_unassigned, "xml_hide_ng": p.xml_hide_ng, "csv_autosave": p.csv_autosave, "theme": p.theme.as_str(),
             "ui_motion": p.motion, "ui_scale": Self::scale_value(&p.scale), "ui_margin": p.margin.to_string(),
         });
@@ -1080,7 +1116,7 @@ impl Gui {
             self.send(json!({"action": action, "path": ""}));
             return;
         }
-        let name = format!("KL-TCG-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+        let name = format!("SmartScrewDriver-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
         let ext = ext.to_string();
         self.dialog(move |parent| {
             let path = Self::file_dialog(parent)
@@ -1254,7 +1290,8 @@ impl Gui {
 
     // ---- live view ------------------------------------------------------------------------------------
     /// `live`: samples streaming from the controller now (a snapshot after a reconnect is not).
-    fn set_curve(&mut self, points: Option<&Value>, live: bool) {
+    /// `id`: the service's number for this curve; a new number is a new tightening.
+    fn set_curve(&mut self, points: Option<&Value>, id: Option<&Value>, live: bool) {
         let mut curve = Vec::new();
         if let Some(Value::Array(a)) = points {
             for p in a {
@@ -1268,49 +1305,69 @@ impl Gui {
             }
         }
         self.curve = curve;
+        self.modeled = false;
+        // never the first point alone: a real controller starts every curve at the same point
+        self.curve_key = if self.curve.is_empty() {
+            String::new()
+        } else {
+            match id.and_then(Value::as_u64) {
+                Some(n) => format!("#{}", n),
+                None => self.curve.first().map(|(x, y)| format!("{},{}", x, y)).unwrap_or_default(),
+            }
+        };
         self.curve_changed(live);
     }
 
     fn curve_changed(&mut self, live: bool) {
-        let first = self.curve.first().map(|(x, y)| format!("{},{}", x, y)).unwrap_or_default();
-        if first != self.driver.last_first {
-            self.driver.last_first = first.clone();
-            // a new curve: the tool started. The service always sends a tightening's curve
-            // before its result, so this never restarts a finished run.
-            if live && !first.is_empty() {
-                let late = self.driver.phase != Phase::Run
-                    && self.driver.result_at.map_or(false, |t| t.elapsed() < Duration::from_millis(700));
-                if late {
-                    // the controller sent the curve after the result: play it back now
-                    self.start_run();
-                    self.result_arrived();
-                    self.chart_key.clear();
-                    return;
-                }
-                self.start_run();
+        let key = self.curve_key.clone();
+        let new = !key.is_empty() && key != self.driver.last_first;
+        self.driver.last_first = key.clone();
+        if new && live {
+            let late = !self.driver.result_curve
+                && self.driver.result_at.map_or(false, |t| t.elapsed() < LATE_CURVE);
+            if late {
+                // the curve of the result that just came (this controller sends it afterwards):
+                // draw it, and the tool, if it is still turning, plays it instead of a guess
+                self.driver.result_curve = true;
+                self.driver.synthetic = false;
+                self.chart_first = key;
+                let left = self.driver.replay
+                    .map(|(t0, dur)| (dur - t0.elapsed().as_secs_f64()).max(0.0)).unwrap_or(0.0);
+                self.sweep_chart(left.max(PLAY_MIN) * 1000.0);
+                return;
             }
+            // a new tightening: the tool started
+            self.start_run();
         }
-        if self.driver.phase == Phase::Run {
+        if self.driver.phase == Phase::Run && self.driver.replay.is_none() {
             self.follow_curve();
         }
-        // the chart: a curve that arrives all at once redraws with a short sweep; a live
-        // curve already grows sample by sample
-        if first != self.chart_first && self.curve.len() > 2 && self.driver.phase != Phase::Run {
-            self.chart_first = first;
-            if self.motion {
-                self.reveal = 0.0;
-                self.reveal_ms = 380.0;
-                self.reveal_start = Some(Instant::now());
-                self.animate();
-            } else {
-                self.reveal = 1.0;
-            }
-        } else {
-            self.chart_first = first;
-            if self.driver.phase == Phase::Run {
+        if key != self.chart_first {
+            self.chart_first = key;
+            if self.driver.phase == Phase::Run && self.driver.replay.is_none() {
+                // a live curve grows sample by sample
                 self.reveal = 1.0;
                 self.reveal_start = None;
+            } else if self.curve.len() > 2 {
+                // a curve that arrives all at once draws itself with a short sweep
+                self.sweep_chart(380.0);
             }
+        } else if self.driver.phase == Phase::Run && self.driver.replay.is_none() {
+            self.reveal = 1.0;
+            self.reveal_start = None;
+        }
+        self.chart_key.clear();
+    }
+
+    fn sweep_chart(&mut self, ms: f64) {
+        if self.motion {
+            self.reveal = 0.0;
+            self.reveal_ms = ms;
+            self.reveal_start = Some(Instant::now());
+            self.animate();
+        } else {
+            self.reveal = 1.0;
+            self.reveal_start = None;
         }
         self.chart_key.clear();
     }
@@ -1328,38 +1385,74 @@ impl Gui {
 
     fn result_arrived(&mut self) {
         let now = Instant::now();
+        let had_run = self.driver.phase == Phase::Run && self.driver.replay.is_none();
         self.driver.result_at = Some(now);
-        // a controller that sends the whole curve in one burst with the result: the run lasted
-        // no time at all here, so play the curve back quickly (the result is already shown)
-        let span = self.curve.last().map(|p| p.0).unwrap_or(0.0);
-        let wall = now.duration_since(self.driver.run_start).as_secs_f64();
-        if self.motion && self.driver.phase == Phase::Run && self.curve.len() > 1 && span > 0.05 && wall < 0.5 * span {
-            let dur = span.clamp(0.45, 0.9);
-            let reference = self.last.as_ref().and_then(|r| parse_float(&r.torque)).filter(|v| *v > 0.0);
-            let d = &mut self.driver;
-            d.replay = Some((now, dur));
-            d.run_start = now;
-            d.last_frame = now;
-            d.last_sample = now;
-            d.curve_t = 0.0;
-            d.expect_s = dur;
-            d.progress = 0.0;
-            d.shown = Some(0.0);
-            if reference.is_some() {
-                d.ref_torque = reference;
-            }
-            // the result panel shows the result at once; only the tool and the trace play
-            self.running = false;
-            self.run_torque = None;
-            self.reveal = 0.0;
-            self.reveal_ms = dur * 1000.0;
-            self.reveal_start = Some(now);
-            self.chart_key.clear();
-            self.animate();
+        self.driver.result_curve = had_run && !self.curve.is_empty();
+        if !self.motion {
+            self.finish_run();
             return;
         }
-        // the tightening is over: stop at once
-        self.finish_run();
+        let span = self.curve.last().map(|p| p.0).unwrap_or(0.0);
+        let wall = now.duration_since(self.driver.run_start).as_secs_f64();
+        if had_run && self.curve.len() > 1 && span > 0.05 && wall < 0.5 * span {
+            // the whole curve came in one burst with the result: the run lasted no time at all
+            // here, so play the curve back quickly (the result itself is already on screen)
+            let dur = span.clamp(PLAY_MIN, PLAY_MAX);
+            self.play(now, dur, false);
+            self.sweep_chart(dur * 1000.0);
+            return;
+        }
+        if had_run {
+            // the curve streamed while the tool turned: the tightening is over now
+            self.finish_run();
+            return;
+        }
+        // no curve before this result: over LAN (and WiFi) the KL-TCG sends no {DATA101} at all,
+        // so the trace is modelled from the result (its torque over its fastening time) and the
+        // tool plays it at once; a real curve that still follows is drawn and played instead
+        let ftime = parse_float(&self.metric("time").0).filter(|s| *s > 0.0).unwrap_or(0.5);
+        let final_tq = self.last.as_ref().and_then(|r| parse_float(&r.torque)).unwrap_or(0.0);
+        let dur = ftime.clamp(PLAY_MIN, PLAY_MAX);
+        if final_tq > 0.0 {
+            self.curve = modeled_curve(ftime, final_tq);
+            self.modeled = true;
+            self.modeled_n += 1;
+            self.curve_key = format!("model#{}", self.modeled_n);
+            self.chart_first = self.curve_key.clone();
+            self.start_run();
+            self.play(now, dur, false);
+            self.sweep_chart(dur * 1000.0);
+        } else {
+            self.start_run();
+            self.play(now, dur, true);
+        }
+    }
+
+    /// Play a finished tightening on the tool over `dur` seconds: from its curve, or (synthetic)
+    /// a climb to the result torque when there is no curve.
+    fn play(&mut self, now: Instant, dur: f64, synthetic: bool) {
+        let reference = self.last.as_ref().and_then(|r| parse_float(&r.torque)).filter(|v| *v > 0.0);
+        let d = &mut self.driver;
+        d.phase = Phase::Run;
+        d.replay = Some((now, dur));
+        d.synthetic = synthetic;
+        d.run_start = now;
+        d.last_frame = now;
+        d.last_sample = now;
+        d.curve_t = 0.0;
+        d.expect_s = dur;
+        d.progress = 0.0;
+        d.shown = Some(0.0);
+        d.rpm = 980;
+        d.glow_start = None;
+        if reference.is_some() {
+            d.ref_torque = reference;
+        }
+        // the result panel shows the result at once; only the tool, marker and trace play
+        self.running = false;
+        self.run_torque = None;
+        self.chart_key.clear();
+        self.animate();
     }
 
     /// The curve's torque at time t (seconds), straight lines between samples.
@@ -1426,8 +1519,14 @@ impl Gui {
             if f >= 1.0 {
                 self.finish_run();
             } else {
-                let span = self.curve.last().map(|p| p.0).unwrap_or(0.0);
-                let v = self.curve_at(f * span);
+                let v = if self.driver.synthetic || self.curve.is_empty() {
+                    // no curve: an S-shaped climb to the result torque
+                    let target = self.driver.ref_torque.unwrap_or(0.0);
+                    target * f * f * (3.0 - 2.0 * f)
+                } else {
+                    let span = self.curve.last().map(|p| p.0).unwrap_or(0.0);
+                    self.curve_at(f * span)
+                };
                 self.driver.shown = Some(v);
                 self.driver.last_sample = now;
             }
@@ -1540,6 +1639,7 @@ impl Gui {
         }
         self.chart_key = key;
         store.set_ch_empty(self.curve.is_empty());
+        store.set_ch_modeled(self.modeled && !self.curve.is_empty());
         if w < 10.0 || h < 10.0 {
             return;
         }
@@ -1741,6 +1841,17 @@ impl Gui {
         let bad = ["needs", "must", "failed", "Cannot"].iter().any(|w| note.contains(w));
         store.set_scan_note(ss(&note));
         store.set_scan_bad(bad);
+        store.set_io_state(ss(&self.st("io_state", "")));
+        store.set_io_tone(ss(&self.st("io_tone", "ok")));
+        let events: Vec<SharedString> = match self.st.get("io_events") {
+            Some(Value::Array(a)) => a.iter().map(|v| ss(&text(v))).collect(),
+            _ => Vec::new(),
+        };
+        if events.len() != self.io_events_n || events.first().map(|s| s.as_str()) != self.io_events_top.as_deref() {
+            self.io_events_n = events.len();
+            self.io_events_top = events.first().map(|s| s.to_string());
+            store.set_io_events(ModelRc::new(VecModel::from(events)));
+        }
         store.set_barcode_length(self.st("barcode_length", "0").parse::<f64>().unwrap_or(0.0) as i32);
         let screw = self.metric("screw");
         let parts: Vec<&str> = screw.0.split('/').map(str::trim).collect();
@@ -1909,7 +2020,7 @@ impl Gui {
         if self.closing {
             let _ = slint::quit_event_loop();
         } else {
-            self.handle(json!({"event": "fatal", "title": "Controller service stopped", "text": "Restart KL-TCG Studio."}));
+            self.handle(json!({"event": "fatal", "title": "Controller service stopped", "text": "Restart Smart Screw Driver."}));
             self.refresh();
         }
     }
@@ -2099,7 +2210,7 @@ pub fn run(overrides: Map<String, Value>) {
     let ui = match AppWindow::new() {
         Ok(ui) => ui,
         Err(e) => {
-            message_box("KL-TCG Studio", &format!("Could not open the window: {}", e));
+            message_box("Smart Screw Driver", &format!("Could not open the window: {}", e));
             return;
         }
     };
@@ -2181,7 +2292,12 @@ pub fn run(overrides: Map<String, Value>) {
         reveal_ms: 380.0,
         reveal_start: None,
         chart_first: String::new(),
+        curve_key: String::new(),
         chart_key: String::new(),
+        modeled: false,
+        modeled_n: 0,
+        io_events_n: 0,
+        io_events_top: None,
         animator: slint::Timer::default(),
         toasts,
         toast_id: 0,
@@ -2226,7 +2342,7 @@ pub fn run(overrides: Map<String, Value>) {
     });
 
     if let Err(e) = slint::run_event_loop_until_quit() {
-        message_box("KL-TCG Studio", &format!("The window stopped: {}", e));
+        message_box("Smart Screw Driver", &format!("The window stopped: {}", e));
     }
     let _ = inbox.send(Inbox::Stop);
     GUI.with(|g| g.borrow_mut().take());

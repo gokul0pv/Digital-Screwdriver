@@ -5,35 +5,20 @@ import { Store, ToastData } from "store.slint";
 import { Icons } from "icons.slint";
 import { Icon, Button } from "widgets.slint";
 
-export component Logo inherits Rectangle {
+// the Smart Screw Driver tile (assets/logo-small.png; the icon and Settings use the versions with flex)
+export component Logo inherits Image {
     width: 1.8 * Theme.rem;
     height: self.width;
-    border-radius: self.width * 15 / 64;
-    background: @linear-gradient(135deg, #3677F5 0%, #183BB4 100%);
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: 64;
-        viewbox-height: 64;
-        fit: fill;
-        commands: "M20 19v26m0-12 14-14M20 33l14 12";
-        stroke: #ffffff;
-        stroke-width: root.width * 4.6 / 64;
-        stroke-line-cap: round;
-        stroke-line-join: round;
-    }
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: 64;
-        viewbox-height: 64;
-        fit: fill;
-        commands: "M44 17A19 19 0 0 1 37 50m6-7-6 7 9 1";
-        stroke: #9BEAFF;
-        stroke-width: root.width * 3.4 / 64;
-        stroke-line-cap: round;
-        stroke-line-join: round;
-    }
+    source: @image-url("../assets/logo-small.png");
+    image-rendering: smooth;
+}
+
+// the flex wordmark in flex blue
+export component FlexMark inherits Image {
+    height: 1.05 * Theme.rem;
+    width: self.height * 400 / 174;
+    source: @image-url("../assets/flex.png");
+    image-rendering: smooth;
 }
 
 component HeadButton inherits Rectangle {
@@ -85,13 +70,22 @@ export component Header inherits Rectangle {
             Logo {
                 y: (parent.height - self.height) / 2;
             }
-            Text {
-                text: "KL-TCG STUDIO";
+            if Theme.win-width > 470px: Text {
+                text: "SMART SCREW DRIVER";
                 color: Theme.ink;
                 font-size: 0.95 * Theme.rem;
                 font-weight: 700;
                 letter-spacing: 0.05 * 0.95 * Theme.rem;
                 vertical-alignment: center;
+            }
+            Rectangle {
+                width: 1px;
+                height: 1.4 * Theme.rem;
+                y: (parent.height - self.height) / 2;
+                background: Theme.line;
+            }
+            FlexMark {
+                y: (parent.height - self.height) / 2;
             }
             TouchArea {
                 width: 0;
@@ -265,8 +259,8 @@ export component Tabs inherits Rectangle {
         width: self.target-w;
         y: 0.4 * Theme.rem;
         height: parent.height - 0.8 * Theme.rem;
-        property <color> hue: Store.page == "log" ? Theme.teal : Store.page == "torque" ? Theme.amber : Store.page == "engineering" ? Theme.pink
-            : Store.page == "connection" ? Theme.green : Store.page == "console" ? Theme.blue : Store.page == "preferences" ? Theme.pink : Theme.blue;
+        property <color> hue: Store.page == "log" ? Theme.teal : Store.page == "torque" ? Theme.amber : Store.page == "engineering" ? Theme.cyan
+            : Store.page == "connection" ? Theme.green : Store.page == "console" ? Theme.blue : Store.page == "preferences" ? Theme.cyan : Theme.blue;
         border-radius: Theme.r-md;
         background: self.hue.with-alpha(0.16);
         border-width: 1px;
@@ -282,10 +276,10 @@ export component Tabs inherits Rectangle {
         t1 := Tab { y: (parent.height - self.height) / 2; page: "dashboard"; label: "Live"; icon: Icons.dashboard; show-label: root.labels; }
         t2 := Tab { y: (parent.height - self.height) / 2; page: "log"; label: "Results"; icon: Icons.data-log; hue: Theme.teal; show-label: root.labels; }
         t3 := Tab { y: (parent.height - self.height) / 2; page: "torque"; label: "Torque"; icon: Icons.torque-setup; hue: Theme.amber; show-label: root.labels; locked: root.role == ""; }
-        t4 := Tab { y: (parent.height - self.height) / 2; page: "engineering"; label: "Controller"; icon: Icons.controller; hue: Theme.pink; show-label: root.labels; locked: root.role != "engineer"; }
+        t4 := Tab { y: (parent.height - self.height) / 2; page: "engineering"; label: "Controller"; icon: Icons.controller; hue: Theme.cyan; show-label: root.labels; locked: root.role != "engineer"; }
         t5 := Tab { y: (parent.height - self.height) / 2; page: "connection"; label: "Link"; icon: Icons.connection; hue: Theme.green; show-label: root.labels; locked: root.role != "engineer"; }
         t6 := Tab { y: (parent.height - self.height) / 2; page: "console"; label: "Frames"; icon: Icons.console; show-label: root.labels; locked: root.role != "engineer"; }
-        t7 := Tab { y: (parent.height - self.height) / 2; page: "preferences"; label: "Settings"; icon: Icons.preferences; hue: Theme.pink; show-label: root.labels; locked: root.role != "engineer"; }
+        t7 := Tab { y: (parent.height - self.height) / 2; page: "preferences"; label: "Settings"; icon: Icons.preferences; hue: Theme.cyan; show-label: root.labels; locked: root.role != "engineer"; }
     }
 }
 

@@ -22,8 +22,8 @@ export component TorquePage inherits Rectangle {
                 sub: "Change the set torque, limits and speed of the step the controller is running now.";
             }
             Card {
-                background: Theme.pink-tint;
-                border-color: Theme.pink.mix(Theme.line, 0.3);
+                background: Theme.cyan-tint;
+                border-color: Theme.cyan.mix(Theme.line, 0.3);
                 HorizontalLayout {
                     padding: Theme.pad;
                     spacing: 0.9 * Theme.rem;
@@ -32,7 +32,7 @@ export component TorquePage inherits Rectangle {
                         height: self.width;
                         y: (parent.height - self.height) / 2;
                         border-radius: Theme.r-lg;
-                        background: Theme.pink-icon;
+                        background: Theme.cyan-icon;
                         Icon {
                             path: Icons.torque-setup;
                             size: 1.6 * Theme.rem;

@@ -5,7 +5,7 @@ The Rust exe speaks the same JSON-lines contract as `python -m kltcg_studio.desk
 unchanged against it.
 
     python v2/tests/test_service_parity.py            (debug build)
-    KLTCG_V2_EXE=path\\to\\KltcgStudio.exe python ...  (any build)
+    KLTCG_V2_EXE=path\\to\\SmartScrewDriver.exe python ...  (any build)
 """
 
 import json
@@ -22,11 +22,13 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from test_desktop import ServiceTest  # noqa: E402
 
-EXE = Path(os.environ.get("KLTCG_V2_EXE") or ROOT / "v2" / "target" / "debug" / "KltcgStudio.exe")
+EXE = Path(os.environ.get("KLTCG_V2_EXE") or ROOT / "v2" / "target" / "debug" / "SmartScrewDriver.exe")
 
 
 class RustServiceTest(ServiceTest):
     def start(self, preferences):
+        # results stay in the temp folder, never the line's network share
+        preferences = dict(xml_dir=os.path.join(self.temp.name, "XMLFiles"), defaults_rev=1, **preferences)
         self.config.write_text(json.dumps(preferences), encoding="utf-8")
         env = dict(os.environ, KLTCG_CONFIG_PATH=str(self.config), KLTCG_DATA_DIR=self.temp.name)
         self.process = subprocess.Popen(

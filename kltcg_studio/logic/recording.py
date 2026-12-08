@@ -54,7 +54,7 @@ class RecordingMixin:
     def _hide_ng(self):
         """Settings > XML > Hide NG: NG results stay on screen but never reach a saved
         file (part XML, CSV auto-save, CSV/XML export)."""
-        return bool(self.cfg.get("xml_hide_ng", False))
+        return bool(self.cfg.get("xml_hide_ng", True))
 
     def _saved_rows(self):
         """The rows that go into a saved file. With NG hidden the No. column is
@@ -150,6 +150,12 @@ class RecordingMixin:
         if not fh or fh.closed:
             # No session open. The original app dropped these on the floor;
             # optionally capture them into a catch-all file instead.
+            # Settings > Barcodes > Barcode on: no scan, no XML.
+            if self.cfg.get("barcode_required", True):
+                if hasattr(self, "scan_state"):
+                    self.scan_state.configure(text="Not saved to XML · scan the part barcode first",
+                                              text_color=BAD)
+                return
             if not self.cfg.get("xml_unassigned", True):
                 return
             self._open_xml("NO-BARCODE")

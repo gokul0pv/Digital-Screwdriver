@@ -35,7 +35,7 @@ export component TorqueChart inherits Rectangle {
     Layer { w: root.w; h: root.h; commands: Store.ch-grid; stroke: Theme.line-soft; stroke-width: 1px; }
     Layer { w: root.w; h: root.h; commands: Store.ch-base; stroke: Theme.line; stroke-width: 1px; }
     Layer { w: root.w; h: root.h; commands: Store.ch-limits; stroke: Theme.green; stroke-width: 1px; }
-    Layer { w: root.w; h: root.h; commands: Store.ch-target; stroke: Theme.pink; stroke-width: 1.5px; }
+    Layer { w: root.w; h: root.h; commands: Store.ch-target; stroke: Theme.cyan; stroke-width: 1.5px; }
     Layer {
         w: root.w;
         h: root.h;
@@ -68,7 +68,7 @@ export component TorqueChart inherits Rectangle {
         y: l.valign == 0 ? l.y - th : l.valign == 1 ? l.y - th / 2 : l.y;
         text: l.text;
         font-size: 0.78 * Theme.rem;
-        color: l.tone == "ok" ? Theme.green : l.tone == "target" ? Theme.pink : Theme.subtle;
+        color: l.tone == "ok" ? Theme.green : l.tone == "target" ? Theme.cyan : Theme.subtle;
     }
     if Store.ch-empty: Rectangle {
         width: empty-text.preferred-width + 1.8 * Theme.rem;

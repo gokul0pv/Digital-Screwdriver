@@ -7,7 +7,7 @@ use std::process::Command;
 
 const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="KlTcg.Studio" version="2.0.0.0" />
+  <assemblyIdentity type="win32" name="Flex.SmartScrewDriver" version="2.0.0.0" />
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
     <application>
       <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" />
@@ -32,12 +32,12 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 fn main() {
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
-    println!("cargo:rerun-if-changed=assets/studio.ico");
+    println!("cargo:rerun-if-changed=assets/app.ico");
     let config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
     slint_build::compile_with_config("slint/app.slint", config).expect("Slint interface");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        let ico = root.join("assets").join("studio.ico");
+        let ico = root.join("assets").join("app.ico");
         if let Ok(bytes) = fs::read(&ico) {
             let res = out.join("studio.res");
             fs::write(&res, resources(&bytes)).unwrap();

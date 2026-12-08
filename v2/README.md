@@ -1,7 +1,9 @@
-# KL-TCG Studio 2.0
+# Smart Screw Driver 2.0
+
+By Gokul PV, for Flex. (Formerly KL-TCG Studio 2.0.)
 
 The 2.0 station app: the controller service rewritten in Rust and a control-room interface,
-shipped as one `KltcgStudio.exe` (about 12.6 MB). It needs nothing else on the PC: no Python, no
+shipped as one `SmartScrewDriver.exe` (about 12.6 MB). It needs nothing else on the PC: no Python, no
 .NET, no WebView2, no graphics driver. Copy the exe to a station and run it.
 
 The window is native: [Slint](https://slint.dev) with its software renderer, so every pixel is
@@ -39,7 +41,8 @@ Taken at 1366×768 against `..\simulator.py`.
 - The JSON contract between window and service is the 1.x `kltcg_studio.desktop` contract. The
   1.x service tests run unchanged against the Rust exe (`tests/test_service_parity.py`).
 - Settings live in the same `~/.kltcg_studio.json`, so 2.0 starts with the station's saved link,
-  passwords and barcode rules. Data goes to `%LOCALAPPDATA%\KltcgStudio` (`logs\`, `XMLFiles\`).
+  passwords and barcode rules. Data goes next to `SmartScrewDriver.exe` (`logs\` with the raw controller
+  log and CSV files, `XMLFiles\`); if that folder cannot be written, to `%LOCALAPPDATA%\KltcgStudio`.
 - Vendor part XML is byte-for-byte the 1.x format (`<serial>.xml`, CRLF, one count cycle).
 - Only the saved default link (RS-232 or LAN) is tried, and nothing changes that default silently.
 
@@ -61,20 +64,20 @@ it is maximized (overscan).
 ## Run
 
 ```bat
-dist\KltcgStudio.exe                         rem saved default link
-dist\KltcgStudio.exe --tcp 192.168.1.50:4001 rem LAN endpoint for this launch only
-dist\KltcgStudio.exe --port COM6             rem serial port for this launch only
-dist\KltcgStudio.exe --stdio                 rem service only, JSON lines on stdin/stdout
+dist\SmartScrewDriver.exe                         rem saved default link
+dist\SmartScrewDriver.exe --tcp 192.168.1.50:4001 rem LAN endpoint for this launch only
+dist\SmartScrewDriver.exe --port COM6             rem serial port for this launch only
+dist\SmartScrewDriver.exe --stdio                 rem service only, JSON lines on stdin/stdout
 ```
 
-Without a controller: `python ..\simulator.py` and then `KltcgStudio.exe --tcp 127.0.0.1:7001`.
+Without a controller: `python ..\simulator.py` and then `SmartScrewDriver.exe --tcp 127.0.0.1:7001`.
 
 ## Build
 
-`build.bat` builds `dist\KltcgStudio.exe` (Rust, GNU toolchain; the `.slint` files are compiled
+`build.bat` builds `dist\SmartScrewDriver.exe` (Rust, GNU toolchain; the `.slint` files are compiled
 into the exe by `build.rs`).
 
-`package.bat` (needs Inno Setup 6) builds `dist\KltcgStudio-2.0.0-Setup.exe`, a few MB, with
+`package.bat` (needs Inno Setup 6) builds `dist\SmartScrewDriver-2.0.0-Setup.exe`, a few MB, with
 Start menu and desktop shortcuts and an uninstaller. It is optional: the exe runs on its own.
 `package.bat nobuild` reuses the built exe. Setup runs as admin by default; "Only for me" installs
 without admin.

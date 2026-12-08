@@ -20,7 +20,7 @@ use crate::record::{self, CsvLog, PartXml, COLUMNS};
 pub const SERIAL: &str = "Serial (RS-232)";
 pub const LAN: &str = "Ethernet (TCP)";
 const CONNECTION_KEYS: [&str; 6] = ["conn_mode", "conn_port", "conn_baud", "conn_host", "conn_tcpport", "auto_connect"];
-const PREFERENCES: [&str; 14] = ["barcode_len", "barcode_prefix", "barcode_enforce", "barcode_upper",
+const PREFERENCES: [&str; 16] = ["barcode_len", "barcode_prefix", "barcode_enforce", "barcode_upper", "barcode_required", "scan_reset_screws",
     "xml_dir", "xml_enabled", "xml_unassigned", "xml_hide_ng", "csv_autosave", "theme", "window_blur",
     "ui_motion", "ui_scale", "ui_margin"];
 const DEVICE_FIELDS: [&str; 16] = ["Device Time", "Device SN", "Tool SN", "Device ID", "Device Type",
@@ -118,6 +118,8 @@ fn tag(field: &Param) -> String {
     field.label.to_string()
 }
 
+const LAST_RESULT_FILE: &str = "last_result.txt";
+
 pub struct Studio {
     out: Outbox,
     cfg: Map<String, Value>,
@@ -142,10 +144,28 @@ pub struct Studio {
     records: Vec<Vec<Value>>,
     counts: [u64; 3],
     last_device_count: Option<(String, String, String)>,
+    /// the last result saved by any run (logs/last_result.txt): the controller re-sends its last
+    /// result when it missed the ack, e.g. right after the app or the link restarted
+    saved_result: String,
     barcode: String,
     curve: VecDeque<[f64; 2]>,
     curve_active: bool,
     curve_dirty: bool,
+    /// The part scanned last, counted here: (OK screws so far, screws in the part once known).
+    /// The KL-TCG protocol has no command to restart the controller's own count, so the
+    /// window and the part file follow this count instead (Settings > Barcodes).
+    part_count: Option<(i64, Option<i64>)>,
+    /// how the controller shows its count: "remaining" (DEC) or "done" (INC)
+    screw_style: String,
+    /// the controller's I/O state from its heartbeat: (tool enabled, stop code, screw count)
+    signals: Option<(bool, String, String)>,
+    /// newest first: "hh:mm:ss  what changed"
+    signal_log: VecDeque<String>,
+    /// an OKALL result came since the last heartbeat (its count going back to full is normal)
+    okall_seen: bool,
+    /// counts curves: the window tells a new tightening's curve from more samples of the same
+    /// one by this, never by its first point (a real controller starts every curve the same way)
+    curve_id: u64,
     xml: Option<PartXml>,
     xml_file_path: String,
     csv_autosave: bool,
@@ -188,8 +208,10 @@ impl Studio {
         let cfg = config::load_config(&cfg_path, &data_dir);
         let (inbox_tx, inbox) = mpsc::channel();
         let log_dir = data_dir.join("logs");
+        let saved_result = std::fs::read_to_string(log_dir.join(LAST_RESULT_FILE))
+            .map(|t| t.trim().to_string()).unwrap_or_default();
         let defaults = json!({"conn_mode": SERIAL, "conn_port": "", "conn_baud": "115200",
-                              "conn_host": "", "conn_tcpport": "", "auto_connect": true});
+                              "conn_host": config::DEFAULT_HOST, "conn_tcpport": config::DEFAULT_TCP_PORT, "auto_connect": true});
         let mut link_prefs = Map::new();
         for key in CONNECTION_KEYS {
             link_prefs.insert(key.into(), cfg.get(key).cloned().unwrap_or_else(|| defaults[key].clone()));
@@ -222,10 +244,17 @@ impl Studio {
             records: Vec::new(),
             counts: [0; 3],
             last_device_count: None,
+            saved_result,
             barcode: String::new(),
             curve: VecDeque::new(),
             curve_active: false,
             curve_dirty: false,
+            part_count: None,
+            signals: None,
+            signal_log: VecDeque::new(),
+            okall_seen: false,
+            screw_style: "remaining".into(),
+            curve_id: 0,
             xml: None,
             xml_file_path: String::new(),
             csv: None,
@@ -492,8 +521,7 @@ impl Studio {
         let mut prefs = Map::new();
         for key in PREFERENCES {
             let default = match key {
-                "csv_autosave" | "window_blur" | "ui_motion" => Value::Bool(true),
-                "xml_hide_ng" => Value::Bool(false),
+                "csv_autosave" | "window_blur" | "ui_motion" | "scan_reset_screws" | "barcode_required" | "xml_hide_ng" => Value::Bool(true),
                 "ui_scale" => s("auto"),
                 "ui_margin" => s("0"),
                 _ => s("system"),
@@ -638,6 +666,14 @@ impl Studio {
     }
 
     // ---- frame handling (receiver) ------------------------------------------
+    /// result_key plus the controller's own time stamp, so a simulator or a replaced controller
+    /// that starts its count again is never taken for a re-send
+    fn saved_key(p: &[String]) -> String {
+        use d100::*;
+        let (sn, id, count) = Self::result_key(p);
+        format!("{}|{}|{}|{}{}{}{}{}{}", sn, id, count, g(p, Y), g(p, M), g(p, D), g(p, H), g(p, MI), g(p, S))
+    }
+
     fn result_key(parts: &[String]) -> (String, String, String) {
         (clean_sn(g(parts, d100::DEVSN)), g(parts, d100::DEVID).to_string(), g(parts, d100::COUNT).to_string())
     }
@@ -721,10 +757,77 @@ impl Studio {
         }
         self.set("device_id", g(p, DEVID));
         self.set("jobseq", &format!("{} / {}", g(p, JOB), g(p, SEQ)));
+        self.watch_signals(g(p, TOOLEN) == "1", g(p, TOOLSTOP), g(p, r100::SCREW));
+    }
+
+    /// Settings-free I/O monitor: the controller reports what its inputs are doing (DISABLE,
+    /// GATE sensor, CONFIRM, CLEAR) through its heartbeat once a second. Every change is shown
+    /// on Live and written to the frame log, so a station's behaviour can be seen and checked.
+    fn watch_signals(&mut self, enabled: bool, stop: &str, screw: &str) {
+        let now = (enabled, stop.to_string(), screw.to_string());
+        let before = self.signals.replace(now.clone());
+        let (text, tone) = signal_text(enabled, stop);
+        self.set("io_state", text);
+        self.set("io_tone", tone);
+        let Some((was_enabled, was_stop, was_screw)) = before else {
+            self.signal_event(&format!("Controller: {}", text));
+            return;
+        };
+        if was_enabled != enabled || was_stop != stop {
+            self.signal_event(text);
+        }
+        if was_screw != screw && !screw.is_empty() {
+            // the count went back to the start without an OKALL: the sequence was cleared on
+            // the controller (CLEAR input, Left key or the PLC); the part starts over here too
+            let parse = |s: &str| -> Option<(i64, i64)> {
+                let (a, b) = s.split_once('/')?;
+                Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+            };
+            if let (Some((r0, t0)), Some((r1, t1))) = (parse(&was_screw), parse(screw)) {
+                let restarted = if self.screw_style == "done" { r1 == 0 && r0 > 0 } else { r1 == t1 && r0 < t0 };
+                if restarted && !self.okall_seen {
+                    self.signal_event(&format!("Screw count restarted on the controller ({} -> {})", was_screw, screw));
+                    if let Some((done, total)) = self.part_count.as_mut() {
+                        *done = 0;
+                        *total = Some(t1);
+                        self.show_part_count();
+                        self.set("scan_note", "Controller sequence cleared · part count restarted");
+                    }
+                }
+            }
+        }
+        if stop == "L" && was_stop != "L" {
+            if let Some((done, _)) = self.part_count.as_mut() {
+                *done = 0;
+                self.show_part_count();
+            }
+        }
+        self.okall_seen = false;
+    }
+
+    fn signal_event(&mut self, what: &str) {
+        let line = format!("{}  {}", chrono::Local::now().format("%H:%M:%S"), what);
+        self.cons(&format!("SIGNAL  {}", what));
+        self.engine.note(&format!("SIGNAL {}", what));
+        self.signal_log.push_front(line);
+        self.signal_log.truncate(6);
+        let list: Vec<Value> = self.signal_log.iter().map(|l| s(l)).collect();
+        self.update("io_events", Value::Array(list));
     }
 
     fn on_data100(&mut self, p: &[String]) {
         use d100::*;
+        // a result an earlier run already saved, sent again because the controller never got
+        // its ack (line log 2026-12-07: No. 483 came first on connect, 2 h older than the clock)
+        let stamp = Self::saved_key(p);
+        if stamp == self.saved_result && self.last_device_count.is_none() {
+            self.last_device_count = Some(Self::result_key(p));
+            let line = format!("SIGNAL controller re-sent result No. {} from {}/{}/{} {}:{}:{} - already saved, skipped",
+                               g(p, COUNT).trim_start_matches('0'), g(p, Y), g(p, M), g(p, D), g(p, H), g(p, MI), g(p, S));
+            self.cons(&line.replacen("SIGNAL ", "SIGNAL  ", 1));
+            self.engine.note(&line);
+            return;
+        }
         let count = g(p, COUNT).to_string();
         let unit = torque_unit_name(g(p, TQUNIT)).unwrap_or(g(p, TQUNIT)).to_string();
         let status = g(p, STATUS).trim_end_matches('_').to_string();
@@ -753,8 +856,17 @@ impl Studio {
                     "INC" => "done",
                     _ => "",
                 };
-                self.set_detail("screw", &format!("{} / {}", rem, tot), detail);
+                if !detail.is_empty() {
+                    self.screw_style = detail.into();
+                }
+                if let Some((_, total)) = self.part_count.as_mut() {
+                    total.get_or_insert(tot);
+                    self.show_part_count();
+                } else {
+                    self.set_detail("screw", &format!("{} / {}", rem, tot), detail);
+                }
             }
+            _ if self.part_count.is_some() => self.show_part_count(),
             _ => self.set("screw", &screw),
         }
 
@@ -784,8 +896,21 @@ impl Studio {
         }
         self.last_device_count = Some(key);
         self.curve_active = false;
+        self.saved_result = stamp;
+        // best effort: without it a re-sent result is only recorded twice
+        if std::fs::create_dir_all(&self.log_dir).is_ok() {
+            let _ = std::fs::write(self.log_dir.join(LAST_RESULT_FILE), &self.saved_result);
+        }
 
         let up = status.to_uppercase();
+        if up.contains("OKALL") {
+            self.okall_seen = true;
+        }
+        let state = self.get("io_state");
+        let line = format!("SIGNAL result {} at screw {} · controller: {}", status, screw,
+                           if state.is_empty() { "--" } else { &state });
+        self.cons(&line.replacen("SIGNAL ", "SIGNAL  ", 1));
+        self.engine.note(&line);
         if up.contains("OKALL") {
             self.counts[2] += 1;
             self.counts[0] += 1;
@@ -795,6 +920,12 @@ impl Studio {
             self.counts[1] += 1;
         }
         self.refresh_counts();
+        if let Some((done, _)) = self.part_count.as_mut() {
+            if up.starts_with("OK") {
+                *done += 1;
+            }
+            self.show_part_count();
+        }
 
         let row: Vec<Value> = vec![
             json!(self.records.len() + 1),
@@ -814,10 +945,6 @@ impl Studio {
             s(&prog),
         ];
         self.records.push(row.clone());
-        // the window must see the whole curve before the result that ends it: a result
-        // first, then its curve, would look like a new tightening starting
-        self.flush_curve();
-        self.emit("result", json!({"row": row}));
 
         // Settings > XML > Hide NG: an NG result is shown but never reaches a saved file
         let hidden = self.hide_ng() && record::is_ng(&status);
@@ -841,8 +968,30 @@ impl Studio {
                 self.scan_error(&format!("XML logging failed: {}", reason(&e)));
             }
         }
-        if up.contains("OKALL") && !self.barcode.is_empty() {
+        // saved first, then shown: whoever sees the result can already find it in the files.
+        // The window must see the whole curve before the result that ends it: a result first,
+        // then its curve, would look like a new tightening starting
+        self.flush_curve();
+        self.emit("result", json!({"row": row}));
+        // the part is complete when its own count is: the controller's OKALL can come early or
+        // late when its count carried over from the part before
+        let finished = match self.part_count {
+            Some((done, Some(total))) => done >= total,
+            Some((_, None)) | None => up.contains("OKALL"),
+        };
+        if finished && !self.barcode.is_empty() {
             self.part_complete();
+        }
+    }
+
+    /// "remaining / total" or "done / total", the way the controller shows its own count.
+    fn show_part_count(&mut self) {
+        let Some((done, total)) = self.part_count else { return };
+        let style = self.screw_style.clone();
+        match total {
+            Some(t) if style == "done" => self.set_detail("screw", &format!("{} / {}", done.min(t), t), "done"),
+            Some(t) => self.set_detail("screw", &format!("{} / {}", (t - done).max(0), t), "remaining"),
+            None => {}
         }
     }
 
@@ -854,6 +1003,7 @@ impl Studio {
         if !self.curve_active {
             self.curve.clear();
             self.curve_active = true;
+            self.curve_id += 1;
         }
         if self.curve.len() == CURVE_MAX {
             self.curve.pop_front();
@@ -875,6 +1025,7 @@ impl Studio {
             self.barcode = bc.clone();
             self.show_part(&bc);
             self.set("scan_note", &format!("Part {} received from the controller", bc));
+            self.reset_screw_count();
         }
     }
 
@@ -1636,6 +1787,7 @@ impl Studio {
         self.set("barcode", "");
         self.set("part_file", "");
         self.set("scan_note", &format!("{} complete · scan the next part", done));
+        self.part_count = None;
     }
 
     fn vendor_entry(&self, p: &[String]) -> Vec<(&'static str, String)> {
@@ -1666,6 +1818,11 @@ impl Studio {
             return Ok(());
         }
         if self.xml.is_none() {
+            // Settings > Barcodes > Barcode on: no scan, no XML
+            if config::flag(&self.cfg, "barcode_required", true) {
+                self.set("scan_note", "Not saved to XML · scan the part barcode first");
+                return Ok(());
+            }
             if !config::flag(&self.cfg, "xml_unassigned", true) {
                 return Ok(());
             }
@@ -1687,7 +1844,7 @@ impl Studio {
     }
 
     fn hide_ng(&self) -> bool {
-        config::flag(&self.cfg, "xml_hide_ng", false)
+        config::flag(&self.cfg, "xml_hide_ng", true)
     }
 
     fn refresh_counts(&mut self) {
@@ -1732,7 +1889,26 @@ impl Studio {
             self.show_part(&code);
         }
         self.set("scan_note", &format!("Active part · {}", code));
+        self.reset_screw_count();
         Ok(())
+    }
+
+    /// Settings > Barcodes > "Start the screw count again on each scan": the scanned part is
+    /// counted from screw 1 here. The KL-TCG manual has no PC command that restarts the
+    /// controller's own count (only its Left key held 3 s, or the CN13+CN14 sequence-clear
+    /// input), so the window and the part file use this count, never the controller's.
+    fn reset_screw_count(&mut self) {
+        if !config::flag(&self.cfg, "scan_reset_screws", true) {
+            self.part_count = None;
+            return;
+        }
+        // the part's size: the controller's total, as last shown ("rem / total  ·  detail")
+        let raw = self.get("screw");
+        let count = raw.split("  ·  ").next().unwrap_or("").to_string();
+        let total = count.split('/').nth(1).and_then(|t| t.trim().parse::<i64>().ok()).filter(|t| *t > 0);
+        self.part_count = Some((0, total));
+        self.show_part_count();
+        self.cons("Screw count started again for the new part");
     }
 
     fn set_csv_autosave(&mut self, enabled: bool) {
@@ -2002,6 +2178,7 @@ impl Studio {
             "clear_curve" => {
                 self.curve.clear();
                 self.curve_active = false;
+                self.curve_id += 1;
                 self.curve_dirty = true;
             }
             "reset" => {
@@ -2129,6 +2306,7 @@ impl Studio {
                 // a reloaded window asks for everything again
                 self.emit("snapshot", json!({"values": self.state, "results": self.records,
                                              "curve": self.curve.iter().collect::<Vec<_>>(),
+                                             "curve_id": self.curve_id,
                                              "headers": self.headers}));
             }
             other => return Err(format!("Unknown action: {}", other)),
@@ -2198,7 +2376,7 @@ impl Studio {
         if self.curve_dirty {
             self.curve_dirty = false;
             let points: Vec<[f64; 2]> = self.curve.iter().copied().collect();
-            self.emit("curve", json!({"points": points}));
+            self.emit("curve", json!({"points": points, "id": self.curve_id}));
         }
     }
 
@@ -2382,7 +2560,9 @@ mod tests {
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&events);
         let out: Outbox = Box::new(move |v| sink.lock().unwrap().push(v));
-        let st = Studio::new(out, Map::new(), dir.join("settings.json"), dir.to_path_buf());
+        let mut st = Studio::new(out, Map::new(), dir.join("settings.json"), dir.to_path_buf());
+        // never the line's network share
+        st.cfg.insert("xml_dir".into(), json!(dir.join("XMLFiles").to_string_lossy()));
         (st, events)
     }
 
@@ -2393,6 +2573,25 @@ mod tests {
             fields[*i] = v.to_string();
         }
         fields.join(",")
+    }
+
+    #[test]
+    fn curves_that_start_alike_still_get_new_numbers() {
+        // a real controller starts every curve at the same point: the window tells them
+        // apart by the number, so each tightening's curve must get its own
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        let mut ids = Vec::new();
+        for n in 0..2 {
+            for (a, b) in [("00.004", "000.00"), ("00.044", "001.20"), ("00.000", "000.00")] {
+                app.on_data101(&strings(&["DATA101", a, b]));
+            }
+            ids.push(app.curve_id);
+            let count = format!("{:010}", 30001 + n);
+            app.on_rx(&frame(&vendor_fields(&count, "OK___", "02/03", "")), "DATA100", false);
+        }
+        assert_eq!(app.curve.len(), 2);
+        assert_ne!(ids[0], ids[1]);
     }
 
     #[test]
@@ -2481,6 +2680,7 @@ mod tests {
         app.csv_autosave = false;
         app.cfg.insert("xml_dir".into(), json!(t.0.to_string_lossy()));
         app.cfg.insert("xml_unassigned".into(), json!(false));
+        app.cfg.insert("xml_hide_ng".into(), json!(false));
         app.scan("FIC00000003").unwrap();
         let mut cycle: Vec<(String, String)> = vec![("OK___".into(), "07/08".into()), ("1NG-F".into(), "07/08".into())];
         for n in (1..=6).rev() {
@@ -2498,8 +2698,154 @@ mod tests {
         assert!(text.contains("<Status>1NG-F</Status>"));
         assert!(text.ends_with("<Screw_count>00/08</Screw_count>\r\n<Tool_Stop_Status></Tool_Stop_Status>\r\n</LogEntry>\r\n</LogEntries>"));
         assert_eq!(app.get("barcode"), "");
-        assert!(app.get("scan_note").contains("scan the next part"));
+        // the result after OKALL had no scan: Barcode is on, so it is not saved
+        assert!(app.get("scan_note").starts_with("Not saved to XML"));
         assert_eq!(app.records.len(), 10);
+    }
+
+    #[test]
+    fn a_scan_starts_the_part_count_again_whatever_the_controller_counts() {
+        // the controller's count carried over: 3 of 8 left when the new part is scanned
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        app.csv_autosave = false;
+        app.cfg.insert("xml_hide_ng".into(), json!(false));
+        app.on_rx(&frame(&vendor_fields("0000040001", "OK___", "03/08", "")), "DATA100", false);
+        app.scan("FIC00000007").unwrap();
+        assert_eq!(app.get("screw"), "8 / 8  ·  remaining");
+        // controller: 02, 01, OKALL at 00 (early for this part), then 07, 06 ...; one NG on the way
+        let cycle = [("OK___", "02/08"), ("1NG-F", "02/08"), ("OK___", "01/08"), ("OKALL", "00/08"),
+                     ("OK___", "07/08"), ("OK___", "06/08"), ("OK___", "05/08"), ("OK___", "04/08")];
+        for (n, (status, screw)) in cycle.iter().enumerate() {
+            app.on_rx(&frame(&vendor_fields(&format!("{:010}", 40002 + n), status, screw, "")), "DATA100", false);
+        }
+        // 7 OK so far: the controller's early OKALL did not close the part
+        assert_eq!(app.get("screw"), "1 / 8  ·  remaining");
+        assert_eq!(app.get("barcode"), "FIC00000007");
+        app.on_rx(&frame(&vendor_fields("0000040010", "OK___", "03/08", "")), "DATA100", false);
+        assert_eq!(app.get("barcode"), "");
+        let text = std::fs::read_to_string(t.0.join("XMLFiles").join("FIC00000007.xml")).unwrap();
+        assert_eq!(text.matches("<LogEntry>").count(), 9);
+        // no command is sent to the controller for this
+        assert!(!app.frames.iter().any(|l| l.contains("CMD151")));
+    }
+
+    fn req100(enabled: &str, stop: &str, screw: &str) -> String {
+        let mut f = vec![String::new(); 28];
+        f[0] = "REQ100".into();
+        f[24] = enabled.into();
+        f[25] = stop.into();
+        f[26] = screw.into();
+        f.join(",")
+    }
+
+    #[test]
+    fn controller_signals_are_shown_and_a_cleared_sequence_restarts_the_part() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        app.csv_autosave = false;
+        app.on_rx(&req100("1", "0", "08/08"), "REQ100", false);
+        assert_eq!(app.get("io_state"), "Ready");
+        app.on_rx(&req100("1", "E", "08/08"), "REQ100", false);
+        assert_eq!(app.get("io_state"), "Waiting for the sensor (GATE once)");
+        app.on_rx(&req100("0", "0", "08/08"), "REQ100", false);
+        assert_eq!(app.get("io_tone"), "bad");
+        app.on_rx(&req100("1", "0", "08/08"), "REQ100", false);
+        app.scan("FIC00000009").unwrap();
+        for (n, screw) in ["07/08", "06/08", "05/08"].iter().enumerate() {
+            app.on_rx(&frame(&vendor_fields(&format!("{:010}", 50001 + n), "OK___", screw, "")), "DATA100", false);
+            app.on_rx(&req100("1", "0", screw), "REQ100", false);
+        }
+        assert_eq!(app.get("screw"), "5 / 8  ·  remaining");
+        // the controller's count goes back to 08/08 with no OKALL: cleared on the controller
+        app.on_rx(&req100("1", "0", "08/08"), "REQ100", false);
+        assert_eq!(app.get("screw"), "8 / 8  ·  remaining");
+        assert!(app.frames.iter().any(|l| l.contains("Screw count restarted on the controller")));
+        // after a real OKALL the same jump is normal and changes nothing here
+        let (mut b, _) = studio(&t.0);
+        b.csv_autosave = false;
+        b.on_rx(&req100("1", "0", "01/02"), "REQ100", false);
+        b.on_rx(&frame(&vendor_fields("0000060001", "OKALL", "00/02", "")), "DATA100", false);
+        b.on_rx(&req100("1", "0", "02/02"), "REQ100", false);
+        assert!(!b.frames.iter().any(|l| l.contains("restarted")));
+    }
+
+    #[test]
+    fn barcode_on_saves_no_xml_without_a_scan() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        app.csv_autosave = false;
+        app.cfg.insert("xml_dir".into(), json!(t.0.to_string_lossy()));
+        // defaults: Barcode on, Hide NG on
+        assert!(config::flag(&app.cfg, "barcode_required", true));
+        assert!(app.hide_ng());
+        app.on_rx(&frame(&vendor_fields("0000030001", "OK___", "02/03", "")), "DATA100", false);
+        let xmls = std::fs::read_dir(&t.0).unwrap().filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".xml")).count();
+        assert_eq!(xmls, 0);
+        assert!(app.get("scan_note").starts_with("Not saved to XML"));
+        app.scan("FIC00000005").unwrap();
+        app.on_rx(&frame(&vendor_fields("0000030002", "OK___", "01/03", "")), "DATA100", false);
+        assert!(t.0.join("FIC00000005.xml").exists());
+    }
+
+    #[test]
+    fn hide_ng_is_switched_on_once_for_old_settings() {
+        let t = temp();
+        let path = t.0.join("old.json");
+        std::fs::write(&path, r#"{"xml_hide_ng": false}"#).unwrap();
+        let cfg = config::load_config(&path, &t.0);
+        assert!(config::flag(&cfg, "xml_hide_ng", false));
+        // turned off after the move: it stays off
+        std::fs::write(&path, r#"{"xml_hide_ng": false, "defaults_rev": 1}"#).unwrap();
+        let cfg = config::load_config(&path, &t.0);
+        assert!(!config::flag(&cfg, "xml_hide_ng", true));
+        // the old built-in folder and a blank address move to the line's; chosen ones stay
+        let old = t.0.join("XMLFiles").to_string_lossy().into_owned();
+        std::fs::write(&path, json!({"xml_dir": old, "conn_host": ""}).to_string()).unwrap();
+        let cfg = config::load_config(&path, &t.0);
+        assert_eq!(config::text(&cfg, "xml_dir"), config::DEFAULT_XML_DIR);
+        assert_eq!(config::text(&cfg, "conn_host"), "192.168.0.7");
+        std::fs::write(&path, json!({"xml_dir": "D:\\Parts", "conn_host": "10.0.0.5"}).to_string()).unwrap();
+        let cfg = config::load_config(&path, &t.0);
+        assert_eq!(config::text(&cfg, "xml_dir"), "D:\\Parts");
+        assert_eq!(config::text(&cfg, "conn_host"), "10.0.0.5");
+        // rev 2: the line controller moves to port 23; another controller keeps its port
+        std::fs::write(&path, r#"{"defaults_rev": 1, "conn_host": "192.168.0.7", "conn_tcpport": "4001"}"#).unwrap();
+        assert_eq!(config::text(&config::load_config(&path, &t.0), "conn_tcpport"), "23");
+        std::fs::write(&path, r#"{"defaults_rev": 1, "conn_host": "10.0.0.5", "conn_tcpport": "4001"}"#).unwrap();
+        assert_eq!(config::text(&config::load_config(&path, &t.0), "conn_tcpport"), "4001");
+        std::fs::write(&path, r#"{"defaults_rev": 2, "conn_host": "192.168.0.7", "conn_tcpport": "4001"}"#).unwrap();
+        assert_eq!(config::text(&config::load_config(&path, &t.0), "conn_tcpport"), "4001");
+    }
+
+    #[test]
+    fn barcode_off_keeps_results_without_a_scan() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        app.csv_autosave = false;
+        app.cfg.insert("xml_dir".into(), json!(t.0.to_string_lossy()));
+        app.cfg.insert("barcode_required".into(), json!(false));
+        app.on_rx(&frame(&vendor_fields("0000030003", "OK___", "02/03", "")), "DATA100", false);
+        assert!(t.0.join("NO-BARCODE.xml").exists());
+    }
+
+    #[test]
+    fn result_resent_after_restart_is_not_recorded_twice() {
+        let t = temp();
+        let data = frame(&vendor_fields("0000000483", "OKALL", "00/05", ""));
+        {
+            let (mut app, _) = studio(&t.0);
+            app.on_rx(&data, "DATA100", false);
+            assert_eq!(app.records.len(), 1);
+        }
+        // a new run: the controller sends No. 483 again because it never saw the ack
+        let (mut app, _) = studio(&t.0);
+        app.on_rx(&data, "DATA100", false);
+        assert_eq!(app.records.len(), 0);
+        // the next real result is recorded as usual
+        app.on_rx(&frame(&vendor_fields("0000000484", "OK___", "04/05", "")), "DATA100", false);
+        assert_eq!(app.records.len(), 1);
     }
 
     #[test]

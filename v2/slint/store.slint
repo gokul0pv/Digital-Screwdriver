@@ -76,6 +76,8 @@ export struct Prefs {
     barcode-prefix: string,
     barcode-enforce: bool,
     barcode-upper: bool,
+    barcode-required: bool,
+    scan-reset-screws: bool,
     xml-dir: string,
     xml-enabled: bool,
     xml-unassigned: bool,
@@ -148,6 +150,10 @@ export global Store {
     in property <string> barcode;
     in property <string> scan-note;
     in property <bool> scan-bad;
+    // the controller's I/O state from its heartbeat, and the latest changes (newest first)
+    in property <string> io-state;
+    in property <string> io-tone;
+    in property <[string]> io-events;
     in property <int> barcode-length;
     in property <int> screws-total;
     in property <int> screws-done;
@@ -187,6 +193,8 @@ export global Store {
     in property <length> ch-peak-y;
     in property <[ChartLabel]> ch-labels;
     in property <bool> ch-empty: true;
+    // the trace is modelled from the result: the controller sends no curve over LAN
+    in property <bool> ch-modeled;
     in property <length> ch-top;
     in property <length> ch-bottom;
     callback chart-size(length, length);

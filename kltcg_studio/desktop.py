@@ -27,11 +27,11 @@ from .protocol.units import SETTING_CODES, WIRE_UNIT, decimals, from_wire, to_wi
 SERIAL = "Serial (RS-232)"
 LAN = "Ethernet (TCP)"
 CONNECTION = dict(conn_mode=SERIAL, conn_port="", conn_baud="115200",
-                  conn_host="", conn_tcpport="", auto_connect=True)
-PREFERENCES = ("barcode_len", "barcode_prefix", "barcode_enforce", "barcode_upper",
+                  conn_host=config.DEFAULT_HOST, conn_tcpport=config.DEFAULT_TCP_PORT, auto_connect=True)
+PREFERENCES = ("barcode_len", "barcode_prefix", "barcode_enforce", "barcode_upper", "barcode_required",
                "xml_dir", "xml_enabled", "xml_unassigned", "xml_hide_ng", "csv_autosave", "theme",
                "window_blur")
-PREFERENCE_DEFAULTS = dict(csv_autosave=True, window_blur=True, xml_hide_ng=False)
+PREFERENCE_DEFAULTS = dict(csv_autosave=True, window_blur=True, xml_hide_ng=True, barcode_required=True)
 DEVICE_FIELDS = ("Device Time", "Device SN", "Tool SN", "Device ID", "Device Type",
                  "Operation Mode", "Tool Connected", "Tool Enabled", "Firmware",
                  "Tool Firmware", "Tool Stop Status", "Screw Count", "Job",

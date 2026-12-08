@@ -55,12 +55,40 @@ fn open_tcp(host: &str, port: u16) -> io::Result<TcpStream> {
         match TcpStream::connect_timeout(&addr, Duration::from_secs(5)) {
             Ok(sock) => {
                 sock.set_nodelay(true).ok();
+                quick_ack(&sock);
                 return Ok(sock);
             }
             Err(e) => last = e,
         }
     }
     Err(last)
+}
+
+/// Acknowledge every segment at once instead of Windows' delayed ACK (up to 200 ms).
+/// A controller that sends each curve sample in its own small packet and waits for the
+/// previous one to be acknowledged (Nagle) otherwise trickles the curve in over seconds:
+/// over LAN the screwdriver and trace then crawl, while RS-232 is fine.
+#[cfg(windows)]
+fn quick_ack(sock: &TcpStream) -> bool {
+    use std::os::windows::io::AsRawSocket;
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn WSAIoctl(s: usize, code: u32, inbuf: *const u32, inlen: u32, outbuf: *mut u8, outlen: u32,
+                    returned: *mut u32, overlapped: *mut u8, completion: *mut u8) -> i32;
+    }
+    const SIO_TCP_SET_ACK_FREQUENCY: u32 = 0x9800_0017; // _WSAIOW(IOC_VENDOR, 23)
+    let every: u32 = 1;
+    let mut returned = 0u32;
+    // SAFETY: a live socket handle, a 4-byte input buffer, no output and a synchronous call
+    unsafe {
+        WSAIoctl(sock.as_raw_socket() as usize, SIO_TCP_SET_ACK_FREQUENCY, &every, 4, std::ptr::null_mut(), 0,
+                 &mut returned, std::ptr::null_mut(), std::ptr::null_mut()) == 0
+    }
+}
+
+#[cfg(not(windows))]
+fn quick_ack(_sock: &TcpStream) -> bool {
+    false
 }
 
 struct Shared {
@@ -221,6 +249,7 @@ impl Engine {
     }
 
     fn start(&mut self, link: Link) -> io::Result<()> {
+        let quick = matches!(&link, Link::Tcp(s) if quick_ack(s));
         let reader = match link.try_clone() {
             Ok(r) => r,
             Err(e) => return Err(e),
@@ -241,12 +270,17 @@ impl Engine {
         }
         self.raw_path = Some(path);
         self.session_rx = self.shared.rx.load(Ordering::SeqCst);
-        self.shared.raw(&format!("=== session start ({}) ===", self.kind));
+        self.shared.raw(&format!("=== session start ({}{}) ===", self.kind, if quick { ", quick ack" } else { "" }));
         self.shared.running.store(true, Ordering::SeqCst);
         let shared = Arc::clone(&self.shared);
         self.rx_thread = Some(thread::Builder::new().name("kltcg-rx".into())
             .spawn(move || rx_loop(shared, reader))?);
         Ok(())
+    }
+
+    /// A line of the app's own in the raw log (e.g. what the controller's signals meant).
+    pub fn note(&self, text: &str) {
+        self.shared.raw(text);
     }
 
     pub fn send_frame(&self, frame: &str, source: &str) -> bool {
@@ -321,9 +355,60 @@ fn ascii_lossy(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| if b.is_ascii() { b as char } else { '\u{FFFD}' }).collect()
 }
 
+/// Telnet (port 23 on the controller's serial-to-LAN module): option requests are refused
+/// and taken out of the stream, so only KL-TCG bytes reach the framer. KL-TCG frames are
+/// plain ASCII and never hold 0xFF, so a raw TCP endpoint is not affected.
+#[derive(Default)]
+struct Telnet {
+    state: u8,
+    verb: u8,
+}
+
+const IAC: u8 = 255;
+
+impl Telnet {
+    fn filter(&mut self, input: &[u8], clean: &mut Vec<u8>, reply: &mut Vec<u8>) {
+        for &b in input {
+            match self.state {
+                0 if b == IAC => self.state = 1,
+                0 => clean.push(b),
+                1 => match b {
+                    IAC => {
+                        clean.push(b);
+                        self.state = 0;
+                    }
+                    251..=254 => {
+                        self.verb = b;
+                        self.state = 2;
+                    }
+                    250 => self.state = 3, // SB ... IAC SE
+                    _ => self.state = 0,
+                },
+                2 => {
+                    match self.verb {
+                        253 => reply.extend_from_slice(&[IAC, 252, b]), // DO -> WONT
+                        251 => reply.extend_from_slice(&[IAC, 254, b]), // WILL -> DONT
+                        _ => {}
+                    }
+                    self.state = 0;
+                }
+                3 => {
+                    if b == IAC {
+                        self.state = 4;
+                    }
+                }
+                _ => self.state = if b == 240 { 0 } else { 3 },
+            }
+        }
+    }
+}
+
 fn rx_loop(shared: Arc<Shared>, mut link: Link) {
     let mut buf: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 4096];
+    let tcp = matches!(link, Link::Tcp(_));
+    let mut telnet = Telnet::default();
+    let (mut clean, mut reply) = (Vec::new(), Vec::new());
     while shared.running.load(Ordering::SeqCst) {
         let n = match read_chunk(&mut link, &mut chunk) {
             Ok(n) => n,
@@ -338,7 +423,22 @@ fn rx_loop(shared: Arc<Shared>, mut link: Link) {
         if n == 0 {
             continue;
         }
-        buf.extend_from_slice(&chunk[..n]);
+        if tcp {
+            clean.clear();
+            reply.clear();
+            telnet.filter(&chunk[..n], &mut clean, &mut reply);
+            if !reply.is_empty() {
+                let mut guard = shared.writer.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(Link::Tcp(sock)) = guard.as_mut() {
+                    let _ = sock.write_all(&reply);
+                }
+                drop(guard);
+                shared.raw(&format!("telnet: refused options {:?}", reply));
+            }
+            buf.extend_from_slice(&clean);
+        } else {
+            buf.extend_from_slice(&chunk[..n]);
+        }
         loop {
             let a = match find(&buf, b'{', 0) {
                 Some(a) => a,
@@ -405,4 +505,25 @@ pub fn candidate_ports(preferred: &str) -> Vec<String> {
     ports.sort();
     ports.dedup_by(|a, b| a.2 == b.2);
     ports.into_iter().map(|p| p.2).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn telnet_options_are_refused_and_removed() {
+        let mut t = Telnet::default();
+        let (mut clean, mut reply) = (Vec::new(), Vec::new());
+        // IAC DO ECHO, IAC WILL SGA, IAC SB 24 1 IAC SE, then a frame split across two reads
+        t.filter(&[IAC, 253, 1, IAC, 251, 3, b'{', b'R', IAC, 250, 24, 1, IAC, 240], &mut clean, &mut reply);
+        t.filter(b"EQ100}", &mut clean, &mut reply);
+        assert_eq!(clean, b"{REQ100}");
+        assert_eq!(reply, vec![IAC, 252, 1, IAC, 254, 3]);
+        // plain KL-TCG bytes pass untouched
+        let (mut c2, mut r2) = (Vec::new(), Vec::new());
+        Telnet::default().filter(b"{DATA101,00.040,000.00,3150,}", &mut c2, &mut r2);
+        assert_eq!(c2, b"{DATA101,00.040,000.00,3150,}");
+        assert!(r2.is_empty());
+    }
 }

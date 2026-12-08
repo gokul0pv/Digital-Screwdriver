@@ -174,9 +174,9 @@ component Tiles inherits Rectangle {
     min-height: self.rows * self.tile-h + (self.rows - 1) * self.gap;
     max-height: self.min-height;
     property <[TileData]> tiles: [
-        { name: "Set torque", value: Store.set-text, suffix: Store.unit, icon: Icons.set-torque, tint: Theme.tile-pink, badge: Theme.badge-pink },
+        { name: "Set torque", value: Store.set-text, suffix: Store.unit, icon: Icons.set-torque, tint: Theme.tile-cyan, badge: Theme.badge-cyan },
         { name: "Last torque", value: Store.last-text, suffix: Store.unit, icon: Icons.last-torque, tint: Theme.tile-blue, badge: Theme.badge-blue },
-        { name: "Torque unit", value: Store.unit-text, suffix: "", icon: Icons.torque-unit, tint: Theme.tile-pink, badge: Theme.badge-pink },
+        { name: "Torque unit", value: Store.unit-text, suffix: "", icon: Icons.torque-unit, tint: Theme.tile-cyan, badge: Theme.badge-cyan },
         { name: "Screw count", value: Store.screw-text, suffix: "", icon: Icons.screw-count, tint: Theme.tile-violet, badge: Theme.badge-violet },
         { name: "Tightening time", value: Store.time-text, suffix: "", icon: Icons.time, tint: Theme.tile-teal, badge: Theme.badge-teal },
         { name: "Thread", value: Store.thread-text, suffix: "", icon: Icons.thread, tint: Theme.tile-amber, badge: Theme.badge-amber },
@@ -298,7 +298,7 @@ export component ResultPanel inherits Box {
                         y: -0.3 * Theme.rem;
                         width: 2px;
                         height: track.height + 0.6 * Theme.rem;
-                        background: Theme.pink;
+                        background: Theme.cyan;
                     }
                     if Store.has-mark: Rectangle {
                         x: track.width * Store.mark-pct / 100 - self.width / 2;
@@ -345,7 +345,7 @@ export component ResultPanel inherits Box {
 
 export component PartPanel inherits Box {
     title: "PART";
-    hue: Theme.pink;
+    hue: Theme.cyan;
     aside: Store.screws-total > 0 ? "SCREW " + min(Store.screws-done + 1, Store.screws-total) + " / " + Store.screws-total : "";
     // the scan box takes the keyboard whenever no dialog is open
     property <int> focus-tick: Store.focus-tick;
@@ -454,30 +454,64 @@ export component PartPanel inherits Box {
             font-size: 0.8 * Theme.rem;
             overflow: elide;
         }
+        // eight screws to a row; a longer job carries on in the next row
         if Store.screws-total > 0: Rectangle {
-            height: seq.preferred-height + 0.7 * Theme.rem;
-            seq := HorizontalLayout {
-                y: 0.7 * Theme.rem;
-                spacing: 0.3 * Theme.rem;
-                alignment: start;
-                for i in Store.screws-total: Rectangle {
-                    property <bool> done: i < Store.screws-done;
-                    property <bool> next: i == Store.screws-done;
-                    width: 1.7 * Theme.rem;
-                    height: self.width;
-                    border-radius: Theme.r-sm;
-                    // done: green; the screw being driven now: blinking yellow; the rest: plain
-                    background: done ? Theme.green-tint : next ? Theme.amber-tint : Theme.inner;
-                    border-width: next ? 2px : 1px;
-                    border-color: done ? Theme.green.with-alpha(0.3) : next ? (Theme.motion ? Theme.amber.with-alpha(0.45 + 0.55 * cos(Theme.clock / 1.4s * 360deg)) : Theme.amber) : Theme.line-soft;
-                    animate background { duration: Theme.t-med; }
-                    Text {
-                        text: i + 1;
-                        color: parent.done ? Theme.green : parent.next ? Theme.amber : Theme.faint;
-                        font-size: 0.72 * Theme.rem;
-                        font-weight: 700;
-                    }
+            property <int> per-row: min(8, Store.screws-total);
+            property <int> rows: ceil(Store.screws-total / 8);
+            property <length> gap: 0.3 * Theme.rem;
+            property <length> cell: max(1.1 * Theme.rem, min(1.7 * Theme.rem, (self.width - (self.per-row - 1) * self.gap) / self.per-row));
+            height: 0.7 * Theme.rem + self.rows * self.cell + (self.rows - 1) * self.gap;
+            for i in Store.screws-total: Rectangle {
+                property <bool> done: i < Store.screws-done;
+                property <bool> next: i == Store.screws-done;
+                x: mod(i, 8) * (parent.cell + parent.gap);
+                y: 0.7 * Theme.rem + floor(i / 8) * (parent.cell + parent.gap);
+                width: parent.cell;
+                height: parent.cell;
+                border-radius: Theme.r-sm;
+                // done: green; the screw being driven now: blinking yellow; the rest: plain
+                background: done ? Theme.green-tint : next ? Theme.amber-tint : Theme.inner;
+                border-width: next ? 2px : 1px;
+                border-color: done ? Theme.green.with-alpha(0.3) : next ? (Theme.motion ? Theme.amber.with-alpha(0.45 + 0.55 * cos(Theme.clock / 1.4s * 360deg)) : Theme.amber) : Theme.line-soft;
+                animate background { duration: Theme.t-med; }
+                Text {
+                    text: i + 1;
+                    color: parent.done ? Theme.green : parent.next ? Theme.amber : Theme.faint;
+                    font-size: 0.72 * Theme.rem;
+                    font-weight: 700;
                 }
+            }
+        }
+        // what the controller's inputs are doing (DISABLE, GATE sensor, CONFIRM, CLEAR)
+        if Store.io-state != "": VerticalLayout {
+            padding-top: 0.7 * Theme.rem;
+            spacing: 0.2 * Theme.rem;
+            HorizontalLayout {
+                spacing: 0.45 * Theme.rem;
+                alignment: start;
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 0.55 * Theme.rem;
+                    height: self.width;
+                    border-radius: self.width / 2;
+                    background: Store.io-tone == "ok" ? Theme.green : Store.io-tone == "bad" ? Theme.red : Theme.amber;
+                }
+                Text {
+                    text: "Controller · " + Store.io-state;
+                    color: Store.io-tone == "bad" ? Theme.red : Theme.ink;
+                    font-size: 0.86 * Theme.rem;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+            }
+            for line[i] in Store.io-events: Text {
+                visible: i < 3;
+                height: i < 3 ? self.preferred-height : 0;
+                text: line;
+                color: Theme.faint;
+                font-family: Theme.mono;
+                font-size: 0.74 * Theme.rem;
+                overflow: elide;
             }
         }
         Rectangle {
@@ -634,7 +668,7 @@ export component LogPanel inherits Box {
 }
 
 export component TracePanel inherits Box {
-    title: "TORQUE TRACE" + (Store.unit != "" ? " · " + Store.unit.to-uppercase() : "");
+    title: "TORQUE TRACE" + (Store.unit != "" ? " · " + Store.unit.to-uppercase() : "") + (Store.ch-modeled ? " · FROM RESULT" : "");
     hue: Theme.amber;
     aside: Store.peak-text;
     TorqueChart {

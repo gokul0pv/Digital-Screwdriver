@@ -16,6 +16,7 @@ Behaves like the controller described in docs/PROTOCOL.md:
 
 import argparse
 import random
+import re
 import socket
 import threading
 import time
@@ -71,6 +72,13 @@ class Controller:
         self.script: list[bool] = []
         # like the real controller: curve samples go out while the tool turns, not afterwards
         self.stream = True
+        # "before" (default), "after" the result, or "none"
+        self.curve_when = "before"
+        # every curve starts at the same sample with the same number of points, as real ones may
+        self.fixed = False
+        self.samples = 10
+        self.telnet = False
+        self.telnet_replies = []
 
     # ---------------------------------------------------------------
     def send(self, line):
@@ -100,12 +108,20 @@ class Controller:
             time.sleep(0.3)
         ng = self.script.pop(0) if scripted else random.random() < 0.15
         torque = random.uniform(2.6, 3.2) if not ng else random.uniform(0, 1)
-        t = random.uniform(0.35, 0.45)
-        samples = [f"{{DATA101,{t * i / 10:06.3f},{torque * (i / 10) ** 3:06.2f},"
-                   f"{random.randint(1000, 9999)},}}" for i in range(1, 11)]
-        if self.stream:
+        n = self.samples
+        t = random.uniform(0.35, 0.45) if n <= 10 else n * 0.004
+        if self.fixed:
+            samples = ["{DATA101,00.004,000.00,0,}"] + [
+                f"{{DATA101,{0.004 + 0.04 * i:06.3f},{torque * (i / 10) ** 3:06.2f},0,}}" for i in range(1, 11)]
+        else:
+            samples = [f"{{DATA101,{t * i / n:06.3f},{torque * (i / n) ** 3:06.2f},"
+                       f"{random.randint(1000, 9999)},}}" for i in range(1, n + 1)]
+        curve_after = self.curve_when == "after"
+        if self.curve_when != "before":
+            time.sleep(t)
+        elif self.stream:
             for sample in samples:
-                time.sleep(t / 10)
+                time.sleep(t / len(samples))
                 self.send(sample)
             self.send("{DATA101,00.000,000.00}")
         else:
@@ -126,6 +142,10 @@ class Controller:
         if self.screw_left == 0:
             self.screw_left = self.screw_total
         self.pending = line
+        if curve_after:
+            self.send(line)
+            time.sleep(0.25)
+            self.send("".join(samples) + "{DATA101,00.000,000.00}")
         for _ in range(10):
             if self.pending != line:
                 break
@@ -254,6 +274,9 @@ class Controller:
                 print("client", addr)
             with self.lock:
                 self.conn = conn
+                if self.telnet:
+                    # like a serial-to-LAN module's Telnet port: ask for options first
+                    conn.sendall(bytes([255, 253, 1, 255, 251, 3]))
             buf = b""
             while True:
                 try:
@@ -262,6 +285,13 @@ class Controller:
                     break
                 if not data:
                     break
+                if self.telnet:
+                    replies = re.findall(rb"\xff[\xfb-\xfe].", data, re.S)
+                    if replies:
+                        self.telnet_replies.extend(replies)
+                        if not self.quiet:
+                            print("telnet replies", replies)
+                    data = re.sub(rb"\xff[\xfb-\xfe].", b"", data, flags=re.S)
                 buf += data
                 while b"\n" in buf:
                     raw, buf = buf.split(b"\n", 1)
@@ -298,9 +328,23 @@ def main():
     ap.add_argument("--error", default="", help="error code to report, e.g. 3")
     ap.add_argument("--burst", action="store_true",
                     help="send each curve all at once after the run (some controllers do)")
+    ap.add_argument("--curve", choices=["before", "after", "none"], default="before",
+                    help="when the curve is sent: before the result (default), after it, or never")
+    ap.add_argument("--fixed", action="store_true",
+                    help="every curve starts at the same point with the same length")
+    ap.add_argument("--telnet", action="store_true",
+                    help="send Telnet option requests on connect, like a port-23 LAN module")
+    ap.add_argument("--screws", type=int, default=3, help="screws per part (the controller's screw count)")
+    ap.add_argument("--samples", type=int, default=10,
+                    help="samples per curve; a LAN controller streams hundreds (4 ms apart)")
     a = ap.parse_args()
     c = Controller(a.interval, a.error)
     c.stream = not a.burst
+    c.curve_when = a.curve
+    c.fixed = a.fixed
+    c.samples = max(1, a.samples)
+    c.screw_total = c.screw_left = max(1, a.screws)
+    c.telnet = a.telnet
     c.serve(a.port)
 
 

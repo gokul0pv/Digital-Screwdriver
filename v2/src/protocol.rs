@@ -88,6 +88,35 @@ pub mod r100 {
     pub const TOOLVER: usize = 23;
     pub const TOOLEN: usize = 24;
     pub const TOOLSTOP: usize = 25;
+    /// "remaining/total", every second (seen on the real controller)
+    pub const SCREW: usize = 26;
+}
+
+/// What the controller's I/O state means for the operator, from the REQ100 heartbeat:
+/// (text, tone). Tone is "ok", "wait" or "bad".
+pub fn signal_text(enabled: bool, stop: &str) -> (&'static str, &'static str) {
+    match stop {
+        "E" => ("Waiting for the sensor (GATE once)", "wait"),
+        "F" => ("Waiting for the sensor (GATE twice)", "wait"),
+        "G" => ("Part done · waiting for GATE", "wait"),
+        "H" => ("Part done · waiting for GATE + Confirm", "wait"),
+        "K" => ("Waiting for Confirm", "wait"),
+        "L" => ("Sequence cleared", "wait"),
+        "J" => ("Scan the barcode on the controller", "wait"),
+        "1" => ("Stopped · press Confirm", "bad"),
+        "2" => ("Stopped (AS)", "bad"),
+        "3" => ("Low voltage (E3)", "bad"),
+        "4" => ("Over temperature (E4)", "bad"),
+        "5" => ("Motor stall (E5)", "bad"),
+        "7" => ("Torque sensor fault (E7)", "bad"),
+        "8" | "9" => ("Tool error", "bad"),
+        "A" => ("Network mode error (EPC)", "bad"),
+        "B" | "C" => ("Tool communication error", "bad"),
+        "D" => ("Controller error (Er)", "bad"),
+        "I" => ("Calibration due (EOC)", "wait"),
+        _ if !enabled => ("Tool disabled (DISABLE input or lock)", "bad"),
+        _ => ("Ready", "ok"),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

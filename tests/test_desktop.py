@@ -137,7 +137,7 @@ class ReceiveTest(unittest.TestCase):
             app = Desktop(lambda *args, **kwargs: None, {})
             app.csv_autosave.set(False)
             app.cfg.update(xml_dir=directory, barcode_len="11", barcode_prefix="FIC",
-                           xml_unassigned=False)
+                           xml_unassigned=False, xml_hide_ng=False)
             app.scan("FIC00000003")
             cycle = [("OK___", "07/08"), ("1NG-F", "07/08")] + [
                 ("OK___", f"{n:02d}/08") for n in range(6, 0, -1)] + [("OKALL", "00/08")]
@@ -154,7 +154,8 @@ class ReceiveTest(unittest.TestCase):
                 "<Screw_count>00/08</Screw_count>\r\n<Tool_Stop_Status></Tool_Stop_Status>\r\n"
                 "</LogEntry>\r\n</LogEntries>"))
             self.assertEqual(app.state["barcode"], "")              # waiting for the next part
-            self.assertIn("scan the next part", app.state["scan_note"])
+            # the 10th result had no scan: Barcode is on, so it is not saved
+            self.assertTrue(app.state["scan_note"].startswith("Not saved to XML"))
             self.assertEqual(len(app.records), 10)                  # the data log keeps all
 
     def test_only_the_default_link_is_tried_and_bad_setup_stays_quiet(self):
@@ -210,6 +211,8 @@ class ServiceTest(unittest.TestCase):
         return controller
 
     def start(self, preferences):
+        # results stay in the temp folder, never the line's network share
+        preferences = dict(xml_dir=os.path.join(self.temp.name, "XMLFiles"), defaults_rev=1, **preferences)
         self.config.write_text(json.dumps(preferences), encoding="utf-8")
         env = dict(os.environ, KLTCG_CONFIG_PATH=str(self.config), KLTCG_DATA_DIR=self.temp.name,
                    PYTHONUTF8="1")
@@ -403,7 +406,7 @@ class ServiceTest(unittest.TestCase):
 
     def test_hide_ng_off_saves_ng_as_before(self):
         self.controller.tool_enabled = 0
-        self.start(dict(self.lan(), csv_autosave=True, barcode_enforce=False))
+        self.start(dict(self.lan(), csv_autosave=True, barcode_enforce=False, xml_hide_ng=False))
         self.assertIs(self.init["preferences"]["xml_hide_ng"], False)
         self.online()
         self.scan_then_run("PART-SHOW-1", [False, True])

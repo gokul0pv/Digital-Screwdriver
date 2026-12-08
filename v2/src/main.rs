@@ -1,9 +1,9 @@
-//! KL-TCG Studio 2.0 — data logger and programmer for Kilews KL-TCG torque controllers.
+//! Smart Screw Driver 2.0 (formerly KL-TCG Studio) — data logger and programmer for Kilews KL-TCG torque controllers.
 //!
-//!   KltcgStudio.exe                       the window
-//!   KltcgStudio.exe --tcp HOST:PORT       connect to a LAN endpoint for this launch
-//!   KltcgStudio.exe --port COM6 [--baud]  use this serial port for this launch
-//!   KltcgStudio.exe --stdio               headless service: JSON lines on stdin/stdout
+//!   SmartScrewDriver.exe                       the window
+//!   SmartScrewDriver.exe --tcp HOST:PORT       connect to a LAN endpoint for this launch
+//!   SmartScrewDriver.exe --port COM6 [--baud]  use this serial port for this launch
+//!   SmartScrewDriver.exe --stdio               headless service: JSON lines on stdin/stdout
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -18,9 +18,9 @@ use std::io::{BufRead, Write};
 
 use serde_json::{Map, Value};
 
-const HELP: &str = "KL-TCG Studio 2.0
+const HELP: &str = "Smart Screw Driver 2.0 (by Gokul PV)
 
-Usage: KltcgStudio [--tcp HOST:PORT | --port PORT] [--baud BAUD] [--connect] [--stdio]
+Usage: SmartScrewDriver [--tcp HOST:PORT | --port PORT] [--baud BAUD] [--connect] [--stdio]
 
   --tcp HOST:PORT   connect to this LAN endpoint for this launch only
   --port PORT       use this serial port (COM6, socket://host:port) for this launch only
@@ -36,7 +36,7 @@ struct Args {
 }
 
 fn fail(message: &str) -> ! {
-    gui::message_box("KL-TCG Studio", &format!("{}\n\n{}", message, HELP));
+    gui::message_box("Smart Screw Driver", &format!("{}\n\n{}", message, HELP));
     eprintln!("error: {}\n\n{}", message, HELP);
     std::process::exit(2);
 }
@@ -55,7 +55,7 @@ fn parse_args() -> Args {
             .unwrap_or_else(|| fail(&format!("{} needs {}", name, what)));
         match name.as_str() {
             "--help" | "-h" | "/?" => {
-                gui::message_box("KL-TCG Studio", HELP);
+                gui::message_box("Smart Screw Driver", HELP);
                 println!("{}", HELP);
                 std::process::exit(0);
             }

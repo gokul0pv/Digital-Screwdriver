@@ -1,16 +1,16 @@
 @echo off
-rem Build dist\KltcgStudio-<version>-Setup.exe (Start menu and desktop shortcuts, uninstaller).
-rem The exe itself needs nothing installed: copying dist\KltcgStudio.exe to a PC is enough.
+rem Build dist\SmartScrewDriver-<version>-Setup.exe (Start menu and desktop shortcuts, uninstaller).
+rem The exe itself needs nothing installed: copying dist\SmartScrewDriver.exe to a PC is enough.
 rem   package.bat          build the exe first, then the setup
-rem   package.bat nobuild  reuse dist\KltcgStudio.exe
+rem   package.bat nobuild  reuse dist\SmartScrewDriver.exe
 setlocal
 cd /d "%~dp0"
 
 if /i not "%~1"=="nobuild" (
   call build.bat || exit /b 1
 )
-if not exist dist\KltcgStudio.exe (
-  echo dist\KltcgStudio.exe is missing. Run build.bat first.
+if not exist dist\SmartScrewDriver.exe (
+  echo dist\SmartScrewDriver.exe is missing. Run build.bat first.
   exit /b 1
 )
 
@@ -28,10 +28,10 @@ for /f "tokens=2 delims==" %%v in ('findstr /b /c:"version" Cargo.toml') do set 
 set "VER=%VER: =%"
 set "VER=%VER:"=%"
 
-"%ISCC%" /Q /DAppVersion=%VER% installer\KltcgStudio.iss || (
+"%ISCC%" /Q /DAppVersion=%VER% installer\SmartScrewDriver.iss || (
   echo Setup build failed.
   exit /b 1
 )
 echo.
-echo Built dist\KltcgStudio-%VER%-Setup.exe
+echo Built dist\SmartScrewDriver-%VER%-Setup.exe
 exit /b 0

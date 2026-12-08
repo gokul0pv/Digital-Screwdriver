@@ -2,11 +2,11 @@
 name = "kltcg-studio"
 version = "2.0.0"
 edition = "2021"
-description = "KL-TCG Studio 2.0: Rust controller service with a native Slint interface"
+description = "Smart Screw Driver 2.0: Rust controller service with a native Slint interface"
 license = "MIT"
 
 [[bin]]
-name = "KltcgStudio"
+name = "SmartScrewDriver"
 path = "src/main.rs"
 
 [dependencies]

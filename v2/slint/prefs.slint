@@ -3,6 +3,7 @@
 import { Theme } from "theme.slint";
 import { Store, Prefs } from "store.slint";
 import { Icons } from "icons.slint";
+import { FlexMark } from "chrome.slint";
 import { Icon, Button, Card, PageTitle, Caption, Segmented, Field, Select, Toggle, SectionTitle, Label, Hint, ScrollBar } from "widgets.slint";
 
 component Slider inherits Rectangle {
@@ -61,11 +62,14 @@ component BarcodeCard inherits Card {
     in-out property <string> prefix;
     in-out property <bool> enforce;
     in-out property <bool> upper;
+    in-out property <bool> reset-screws;
+    in-out property <bool> required;
     VerticalLayout {
         padding: Theme.pad;
         spacing: Theme.gap;
         alignment: start;
-        SectionTitle { text: "Barcodes"; icon: Icons.barcode; hue: Theme.pink; }
+        SectionTitle { text: "Barcodes"; icon: Icons.barcode; hue: Theme.cyan; }
+        Toggle { text: "Barcode"; hint: root.required ? "on: XML is saved only for a part whose barcode was scanned" : "off: results without a scan go to NO-BARCODE.xml"; checked <=> root.required; }
         HorizontalLayout {
             spacing: Theme.gap;
             Field {
@@ -84,13 +88,13 @@ component BarcodeCard inherits Card {
         }
         Toggle { text: "Check barcodes before a part starts"; checked <=> root.enforce; }
         Toggle { text: "Change barcodes to upper case"; checked <=> root.upper; }
+        Toggle { text: "Start the screw count again on each scan"; hint: "the app counts each scanned part from screw 1"; checked <=> root.reset-screws; }
     }
 }
 
 component FilesCard inherits Card {
     in-out property <string> folder;
     in-out property <bool> xml;
-    in-out property <bool> unassigned;
     in-out property <bool> hide-ng;
     in-out property <bool> csv;
     VerticalLayout {
@@ -119,7 +123,6 @@ component FilesCard inherits Card {
             }
         }
         Toggle { text: "Save one XML file per part"; hint: "<barcode>.xml in the vendor layout"; checked <=> root.xml; }
-        Toggle { text: "Keep results without a barcode"; hint: "in NO-BARCODE.xml"; checked <=> root.unassigned; }
         Toggle { text: "Hide NG results in saved files"; hint: "XML and CSV (Excel) keep OK results only"; checked <=> root.hide-ng; }
         Toggle { text: "Auto-save every result to CSV"; checked <=> root.csv; }
     }
@@ -131,6 +134,8 @@ export component PrefsPage inherits Rectangle {
     property <string> prefix: p.barcode-prefix;
     property <bool> enforce: p.barcode-enforce;
     property <bool> upper: p.barcode-upper;
+    property <bool> reset-screws: p.scan-reset-screws;
+    property <bool> required: p.barcode-required;
     property <string> folder: p.xml-dir;
     property <bool> xml: p.xml-enabled;
     property <bool> unassigned: p.xml-unassigned;
@@ -152,6 +157,8 @@ export component PrefsPage inherits Rectangle {
             barcode-prefix: root.prefix,
             barcode-enforce: root.enforce,
             barcode-upper: root.upper,
+            barcode-required: root.required,
+            scan-reset-screws: root.reset-screws,
             xml-dir: root.folder,
             xml-enabled: root.xml,
             xml-unassigned: root.unassigned,
@@ -209,13 +216,14 @@ export component PrefsPage inherits Rectangle {
                     prefix <=> root.prefix;
                     enforce <=> root.enforce;
                     upper <=> root.upper;
+                    reset-screws <=> root.reset-screws;
+                    required <=> root.required;
                 }
                 FilesCard {
                     horizontal-stretch: 1;
                     folder <=> root.folder;
                     xml <=> root.xml;
-                    unassigned <=> root.unassigned;
-                hide-ng <=> root.hide-ng;
+                    hide-ng <=> root.hide-ng;
                     csv <=> root.csv;
                 }
             }
@@ -224,11 +232,12 @@ export component PrefsPage inherits Rectangle {
                 prefix <=> root.prefix;
                 enforce <=> root.enforce;
                 upper <=> root.upper;
+                reset-screws <=> root.reset-screws;
+                required <=> root.required;
             }
             if !col.two: FilesCard {
                 folder <=> root.folder;
                 xml <=> root.xml;
-                unassigned <=> root.unassigned;
                 hide-ng <=> root.hide-ng;
                 csv <=> root.csv;
             }
@@ -299,9 +308,49 @@ export component PrefsPage inherits Rectangle {
                             }
                         }
                     }
+            // About: name, version and author
+            Card {
+                HorizontalLayout {
+                    padding: Theme.pad;
+                    spacing: 1.1 * Theme.rem;
+                    Image {
+                        width: 4.4 * Theme.rem;
+                        height: self.width;
+                        source: @image-url("../assets/logo.png");
+                        image-rendering: smooth;
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 0.3 * Theme.rem;
+                        Text {
+                            text: "Smart Screw Driver";
+                            color: Theme.ink;
+                            font-size: 1.25 * Theme.rem;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: "Version " + Store.version + "  ·  torque data logger for Kilews KL-TCG controllers";
+                            color: Theme.subtle;
+                            font-size: 0.85 * Theme.rem;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: "Author  ·  Gokul PV";
+                            color: Theme.ink;
+                            font-size: 0.95 * Theme.rem;
+                            font-weight: 600;
+                        }
+                    }
+                    FlexMark {
+                        y: (parent.height - self.height) / 2;
+                        height: 1.6 * Theme.rem;
+                    }
+                }
+            }
             // the Slint royalty-free license asks desktop apps to credit Slint
             Text {
-                text: "KL-TCG Studio " + Store.version + "  ·  interface made with Slint (slint.dev), royalty-free license";
+                text: "Smart Screw Driver " + Store.version + "  ·  by Gokul PV  ·  interface made with Slint (slint.dev), royalty-free license";
                 color: Theme.faint;
                 font-size: 0.8 * Theme.rem;
                 horizontal-alignment: center;
