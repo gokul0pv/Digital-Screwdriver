@@ -1080,7 +1080,7 @@ impl Studio {
             Ok(Some(code)) => code,
             Ok(None) => return,
             Err(e) => {
-                self.signal_event(&format!("Controller barcode {} refused: {}", bc, e));
+                self.signal_event(&format!("Controller barcode refused: {}", e));
                 self.scan_error(&e);
                 return;
             }
@@ -1089,7 +1089,7 @@ impl Studio {
             Ok(true) => self.set("scan_note", &format!("Part {} received from the controller", bc)),
             Ok(false) => {}
             Err(e) => {
-                self.signal_event(&format!("Controller barcode {} refused: {}", bc, e));
+                self.signal_event(&format!("Controller barcode refused: {}", e));
                 self.scan_error(&e);
             }
         }
@@ -1975,10 +1975,10 @@ impl Studio {
             let prefix = config::text(&self.cfg, "barcode_prefix").trim().to_string();
             let n = code.chars().count();
             if length > 0 && n != length {
-                return Err(format!("Barcode needs {} characters. Received {}.", length, n));
+                return Err(format!("Scanned {} · needs {} characters, it has {}.", code, length, n));
             }
             if !prefix.is_empty() && !code.starts_with(&prefix) {
-                return Err(format!("Barcode must start with {}.", prefix));
+                return Err(format!("Scanned {} · must start with {}.", code, prefix));
             }
         }
         Ok(Some(code))
@@ -2003,8 +2003,8 @@ impl Studio {
                 Some((done, None)) => format!(" ({} screws done)", done),
                 None => String::new(),
             };
-            return Err(format!("Part {}{} is not finished, its XML is not complete. Finish it, or reset it in Settings.",
-                               self.barcode, progress));
+            return Err(format!("Scanned {} · part {}{} is not finished, its XML is not complete. Finish it, or press Reset part.",
+                               code, self.barcode, progress));
         }
         self.open_xml(code);
         self.barcode = code.to_string();
@@ -2544,7 +2544,7 @@ impl Studio {
                         self.notice("Sign-in failed", &e, "error");
                     } else if action == "scan" {
                         self.scan_error(&e);
-                        self.write_error("Scan refused", &e);
+                        self.write_error("Wrong barcode", &e);
                     } else if action == "reset_part" {
                         self.write_error("Reset part failed", &e);
                     } else {

@@ -4,7 +4,7 @@
 import { Theme } from "theme.slint";
 import { Store, FieldData, RowData, SeqRow, Fact, LineData, ToastData, ChartLabel, Count, Prefs } from "store.slint";
 import { Icons } from "icons.slint";
-import { Button, Field, Caption } from "widgets.slint";
+import { Button, Field, Caption, Icon } from "widgets.slint";
 import { Header, Tabs, Toasts, DialogFrame, DialogBody, DialogFooter } from "chrome.slint";
 import { LivePage } from "live.slint";
 import { DataLogPage } from "datalog.slint";
@@ -90,13 +90,16 @@ export component AppWindow inherits Window {
         root.account = required == "operator" ? "Operator" : "Engineer";
     }
 
+    // the dialog stays open until the password is right (Rust closes it on the new role);
+    // a wrong one shows its error in the dialog
     function submit-sign-in() {
-        Store.signin-open = false;
+        Store.signin-error = "";
         Store.sign-in(root.account.to-lowercase(), root.password);
         root.password = "";
     }
     function cancel-sign-in() {
         Store.signin-open = false;
+        Store.signin-error = "";
         root.password = "";
         Store.sign-in("", "");
     }
@@ -182,8 +185,12 @@ export component AppWindow inherits Window {
             init => {
                 root.account = Store.signin-required == "operator" ? "Operator" : "Engineer";
                 root.password = "";
+                Store.signin-error = "";
                 pw.focus-input();
             }
+            // a wrong password: the box is emptied and keeps the keyboard for the next try
+            property <int> fails: Store.signin-fails;
+            changed fails => { pw.focus-input(); }
             // focus again once the dialog is laid out
             Timer {
                 interval: 150ms;
@@ -195,7 +202,7 @@ export component AppWindow inherits Window {
             }
             DialogBody {
                 if Store.signin-required != "": Caption {
-                    text: "This page needs the " + (Store.signin-required == "operator" ? "Operator" : "Engineer") + " account.";
+                    text: Store.signin-for + " needs the " + (Store.signin-required == "operator" ? "Operator" : "Engineer") + " account.";
                 }
                 Field {
                     label: "Account";
@@ -207,6 +214,26 @@ export component AppWindow inherits Window {
                     password: true;
                     value <=> root.password;
                     accepted => { root.submit-sign-in(); }
+                    edited(v) => { Store.signin-error = ""; }
+                }
+                if Store.signin-error != "": HorizontalLayout {
+                    spacing: 0.4 * Theme.rem;
+                    Icon {
+                        y: (parent.height - self.height) / 2;
+                        height: 0.95 * Theme.rem;
+                        path: Icons.warning;
+                        size: 0.95 * Theme.rem;
+                        color: Theme.red;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: Store.signin-error;
+                        color: Theme.red;
+                        font-size: 0.85 * Theme.rem;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
                 }
             }
             DialogFooter {

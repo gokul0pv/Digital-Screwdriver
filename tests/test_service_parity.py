@@ -1,10 +1,8 @@
-"""Run the 1.x controller-service tests against the 2.0 Rust service.
+"""Run the controller-service tests (service_tests.py) against the Rust service.
 
-The Rust exe speaks the same JSON-lines contract as `python -m kltcg_studio.desktop`, so the
-1.x tests (simulator over LAN and socket:// serial, writes, read-backs, reconnects) run
-unchanged against it.
+The tests cover the simulator over LAN and socket:// serial, writes, read-backs and reconnects.
 
-    python v2/tests/test_service_parity.py            (debug build)
+    python tests/test_service_parity.py               (debug build)
     KLTCG_V2_EXE=path\\to\\SmartScrewDriver.exe python ...  (any build)
 """
 
@@ -16,13 +14,13 @@ import sys
 import threading
 import unittest
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "tests"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))  # simulator.py
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_desktop import ServiceTest  # noqa: E402
+from service_tests import ServiceTest  # noqa: E402
 
-EXE = Path(os.environ.get("KLTCG_V2_EXE") or ROOT / "v2" / "target" / "debug" / "SmartScrewDriver.exe")
+EXE = Path(os.environ.get("KLTCG_V2_EXE") or ROOT / "target" / "debug" / "SmartScrewDriver.exe")
 
 
 class RustServiceTest(ServiceTest):

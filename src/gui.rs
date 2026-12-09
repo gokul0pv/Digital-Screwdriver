@@ -457,6 +457,9 @@ struct Gui {
     // pages and sign-in
     page: String,
     pending_page: Option<String>,
+    /// an action waiting for a sign-in (Live > Reset part)
+    pending_action: Option<String>,
+    signin_fails: i32,
     confirm_id: u64,
     // a scanner typing while no text box has the keyboard
     scan_buffer: String,
@@ -581,7 +584,17 @@ impl Gui {
                 let title = e.get("title").map(text).unwrap_or_default();
                 let body = e.get("text").map(text).unwrap_or_default();
                 if title == "Sign-in failed" || body == "Invalid role or password." {
+                    let ui = self.ui();
+                    let store = ui.global::<Store>();
+                    if store.get_signin_open() {
+                        // the dialog stays: the error shows in it, the page or action still waits
+                        self.signin_fails += 1;
+                        store.set_signin_error(ss("Wrong password. Try again."));
+                        store.set_signin_fails(self.signin_fails);
+                        return;
+                    }
                     self.pending_page = None;
+                    self.pending_action = None;
                 }
                 if title == "Preferences saved" {
                     if let Some(p) = self.pending_prefs.take() {
@@ -863,6 +876,20 @@ impl Gui {
                 _ => {}
             }
         }
+        if role_changed && !self.role().is_empty() {
+            // a right password: the dialog closes, then the action that asked for it goes on
+            let ui = self.ui();
+            let store = ui.global::<Store>();
+            if store.get_signin_open() {
+                store.set_signin_open(false);
+                store.set_signin_error(ss(""));
+            }
+            if let Some(action) = self.pending_action.take() {
+                if self.role() == "engineer" {
+                    store.set_ask_action(ss(&action));
+                }
+            }
+        }
         if role_changed {
             // after a sign-in, open the page that asked for it
             if let Some(pending) = self.pending_page.clone() {
@@ -965,6 +992,21 @@ impl Gui {
         need.is_empty() || r == "engineer" || r == need
     }
 
+    /// Live > Reset part: the Engineer is asked to sign in first, then the usual question
+    fn ask_reset_part(&mut self) {
+        let ui = self.ui();
+        let store = ui.global::<Store>();
+        if self.role() == "engineer" {
+            store.set_ask_action(ss("reset-part"));
+            return;
+        }
+        self.pending_page = None;
+        self.pending_action = Some("reset-part".into());
+        store.set_signin_required(ss("engineer"));
+        store.set_signin_for(ss("Reset part"));
+        store.set_signin_open(true);
+    }
+
     fn go(&mut self, page: &str) {
         if !self.ready && page != "dashboard" {
             return;
@@ -974,6 +1016,7 @@ impl Gui {
             let ui = self.ui();
             let store = ui.global::<Store>();
             store.set_signin_required(ss(Self::need(page)));
+            store.set_signin_for(ss("This page"));
             store.set_signin_open(true);
             return;
         }
@@ -1838,7 +1881,7 @@ impl Gui {
             Some(rest) => format!("Recording to {}", rest.trim()),
             None => note,
         };
-        let bad = ["needs", "must", "failed", "Cannot"].iter().any(|w| note.contains(w));
+        let bad = note.starts_with("Scanned ") || ["needs", "must", "failed", "Cannot"].iter().any(|w| note.contains(w));
         store.set_scan_note(ss(&note));
         store.set_scan_bad(bad);
         store.set_io_state(ss(&self.st("io_state", "")));
@@ -2102,6 +2145,7 @@ fn wire(ui: &AppWindow) {
     store.on_sign_in(|role, password| with_gui(move |g| {
         if role.is_empty() {
             g.pending_page = None; // the dialog was cancelled
+            g.pending_action = None;
         } else {
             g.send(json!({"action": "sign_in", "role": role.as_str(), "password": password.as_str()}));
         }
@@ -2130,6 +2174,7 @@ fn wire(ui: &AppWindow) {
         "reset-part" => g.send(json!({"action": "reset_part"})),
         _ => {}
     }));
+    store.on_ask_reset_part(|| with_gui(|g| g.ask_reset_part()));
     store.on_field_edited(|form, label, value| with_gui(move |g| {
         g.field_edited(&form, &label, &value);
         g.refresh();
@@ -2304,6 +2349,8 @@ pub fn run(overrides: Map<String, Value>) {
         toast_id: 0,
         page: "dashboard".into(),
         pending_page: None,
+        pending_action: None,
+        signin_fails: 0,
         confirm_id: 0,
         scan_buffer: String::new(),
         scan_last: Instant::now(),

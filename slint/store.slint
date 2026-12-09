@@ -114,6 +114,11 @@ export global Store {
     // ---- dialogs --------------------------------------------------------------------------
     in-out property <bool> signin-open;
     in-out property <string> signin-required;
+    // what asked for the sign-in: "This page", "Reset part"
+    in property <string> signin-for: "This page";
+    // a wrong password, shown in the open sign-in dialog; fails counts the tries
+    in-out property <string> signin-error;
+    in property <int> signin-fails;
     in-out property <bool> confirm-open;
     in property <string> confirm-title;
     in property <string> confirm-text;
@@ -289,6 +294,8 @@ export global Store {
     callback pick-folder(string);
     callback open-folder(string);
     callback change-password(string, string, string, string);
+    // Live > Reset part: asks for the Engineer account first when it is not signed in
+    callback ask-reset-part();
     callback toast(string, string, string);
     callback dismiss(int);
 }

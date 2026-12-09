@@ -34,12 +34,13 @@ slow PCs.
 | **Frames** | **Settings** |
 | ![Frames](docs/screenshots/console.png) | ![Settings](docs/screenshots/preferences.png) |
 
-Taken at 1366×768 against `..\simulator.py`.
+Taken at 1366×768 against `simulator.py`.
 
 ## What is the same
 
-- The JSON contract between window and service is the 1.x `kltcg_studio.desktop` contract. The
-  1.x service tests run unchanged against the Rust exe (`tests/test_service_parity.py`).
+- The JSON contract between window and service is the 1.x `kltcg_studio.desktop` contract (the
+  1.x Python/WinUI app is removed; it is in the git history). The service tests run against the Rust exe
+  (`tests/test_service_parity.py`).
 - Settings live in the same `~/.kltcg_studio.json`, so 2.0 starts with the station's saved link,
   passwords and barcode rules. Data goes next to `SmartScrewDriver.exe` (`logs\` with the raw controller
   log and CSV files, `XMLFiles\`); if that folder cannot be written, to `%LOCALAPPDATA%\KltcgStudio`.
@@ -70,7 +71,7 @@ dist\SmartScrewDriver.exe --port COM6             rem serial port for this launc
 dist\SmartScrewDriver.exe --stdio                 rem service only, JSON lines on stdin/stdout
 ```
 
-Without a controller: `python ..\simulator.py` and then `SmartScrewDriver.exe --tcp 127.0.0.1:7001`.
+Without a controller: `python simulator.py` and then `SmartScrewDriver.exe --tcp 127.0.0.1:7001`.
 
 ## Build
 
@@ -99,12 +100,14 @@ src/gui.rs        the window: service events -> screen state, callbacks -> servi
                   screwdriver replay, torque chart, file pickers, toasts
 slint/            the interface (app, live, datalog, torque, controller, connection, console,
                   prefs; theme, widgets, icons, driver, chart)
-tests/            1.x service tests run against the Rust exe
+tests/            service tests (service_tests.py) run against the Rust exe
+simulator.py      KL-TCG controller simulator (LAN or socket:// serial) for testing without hardware
+docs/PROTOCOL.md  the controller's frame protocol
 ```
 
 ## Tests
 
 ```bat
 cargo test                                  rem protocol, XML bytes, scan rules, job halves
-python tests\test_service_parity.py         rem 1.x service tests against the exe (simulator)
+python tests\test_service_parity.py         rem service tests against the exe (simulator)
 ```

@@ -3,7 +3,7 @@
 import { Theme } from "theme.slint";
 import { Store, RowData } from "store.slint";
 import { Icons } from "icons.slint";
-import { Icon, ScrollBar } from "widgets.slint";
+import { Icon, ScrollBar, Button } from "widgets.slint";
 import { Driver } from "driver.slint";
 import { TorqueChart } from "chart.slint";
 
@@ -447,12 +447,28 @@ export component PartPanel inherits Box {
             interval: 150ms;
             triggered => { root.submit(); }
         }
-        Text {
-            text: Store.scan-note;
-            color: Store.scan-bad ? Theme.red : Theme.faint;
-            font-weight: Store.scan-bad ? 600 : 400;
-            font-size: 0.8 * Theme.rem;
-            overflow: elide;
+        // the scan's note beside Reset part: stops the open part and takes back its XML
+        // (Engineer; the sign-in comes first when needed)
+        HorizontalLayout {
+            padding-top: 0.45 * Theme.rem;
+            spacing: 0.6 * Theme.rem;
+            Text {
+                horizontal-stretch: 1;
+                text: Store.scan-note;
+                color: Store.scan-bad ? Theme.red : Theme.faint;
+                font-weight: Store.scan-bad ? 600 : 400;
+                font-size: 0.8 * Theme.rem;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Button {
+                size: "sm";
+                variant: "danger";
+                icon: Icons.trash;
+                text: "Reset part";
+                enabled: Store.barcode != "";
+                clicked => { Store.ask-reset-part(); }
+            }
         }
         // eight screws to a row; a longer job carries on in the next row
         if Store.screws-total > 0: Rectangle {
