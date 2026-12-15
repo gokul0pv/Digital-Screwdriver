@@ -458,7 +458,6 @@ struct Gui {
     page: String,
     pending_page: Option<String>,
     /// an action waiting for a sign-in (Live > Reset part)
-    pending_action: Option<String>,
     signin_fails: i32,
     confirm_id: u64,
     // a scanner typing while no text box has the keyboard
@@ -594,7 +593,6 @@ impl Gui {
                         return;
                     }
                     self.pending_page = None;
-                    self.pending_action = None;
                 }
                 if title == "Preferences saved" {
                     if let Some(p) = self.pending_prefs.take() {
@@ -877,17 +875,12 @@ impl Gui {
             }
         }
         if role_changed && !self.role().is_empty() {
-            // a right password: the dialog closes, then the action that asked for it goes on
+            // a right password: the dialog closes
             let ui = self.ui();
             let store = ui.global::<Store>();
             if store.get_signin_open() {
                 store.set_signin_open(false);
                 store.set_signin_error(ss(""));
-            }
-            if let Some(action) = self.pending_action.take() {
-                if self.role() == "engineer" {
-                    store.set_ask_action(ss(&action));
-                }
             }
         }
         if role_changed {
@@ -980,7 +973,7 @@ impl Gui {
     // ---- pages and access -----------------------------------------------------------------------
     fn need(page: &str) -> &'static str {
         match page {
-            "torque" => "operator",
+            "log" | "torque" => "operator",
             "connection" | "engineering" | "console" | "preferences" => "engineer",
             _ => "",
         }
@@ -992,19 +985,9 @@ impl Gui {
         need.is_empty() || r == "engineer" || r == need
     }
 
-    /// Live > Reset part: the Engineer is asked to sign in first, then the usual question
+    /// Live > Reset part: anyone may reset the part; only the usual question is asked
     fn ask_reset_part(&mut self) {
-        let ui = self.ui();
-        let store = ui.global::<Store>();
-        if self.role() == "engineer" {
-            store.set_ask_action(ss("reset-part"));
-            return;
-        }
-        self.pending_page = None;
-        self.pending_action = Some("reset-part".into());
-        store.set_signin_required(ss("engineer"));
-        store.set_signin_for(ss("Reset part"));
-        store.set_signin_open(true);
+        self.ui().global::<Store>().set_ask_action(ss("reset-part"));
     }
 
     fn go(&mut self, page: &str) {
@@ -2145,7 +2128,6 @@ fn wire(ui: &AppWindow) {
     store.on_sign_in(|role, password| with_gui(move |g| {
         if role.is_empty() {
             g.pending_page = None; // the dialog was cancelled
-            g.pending_action = None;
         } else {
             g.send(json!({"action": "sign_in", "role": role.as_str(), "password": password.as_str()}));
         }
@@ -2349,7 +2331,6 @@ pub fn run(overrides: Map<String, Value>) {
         toast_id: 0,
         page: "dashboard".into(),
         pending_page: None,
-        pending_action: None,
         signin_fails: 0,
         confirm_id: 0,
         scan_buffer: String::new(),

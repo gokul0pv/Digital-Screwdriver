@@ -114,7 +114,7 @@ pub fn signal_text(enabled: bool, stop: &str) -> (&'static str, &'static str) {
         "B" | "C" => ("Tool communication error", "bad"),
         "D" => ("Controller error (Er)", "bad"),
         "I" => ("Calibration due (EOC)", "wait"),
-        _ if !enabled => ("Tool disabled (DISABLE input or lock)", "bad"),
+        _ if !enabled => ("Tool disabled (DISABLE input or lock)", "wait"),
         _ => ("Ready", "ok"),
     }
 }

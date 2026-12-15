@@ -40,7 +40,21 @@ impl PartXml {
         temp.push(".tmp");
         let temp = PathBuf::from(temp);
         fs::write(&temp, text.as_bytes())?;
-        fs::rename(&temp, &self.path)
+        // a share file the pick-up program has open for a moment refuses the swap: try again
+        let mut tries = 0;
+        loop {
+            match fs::rename(&temp, &self.path) {
+                Ok(()) => return Ok(()),
+                Err(e) if tries < 10 && matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::Other) => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                Err(e) => {
+                    let _ = fs::remove_file(&temp);
+                    return Err(e);
+                }
+            }
+        }
     }
 }
 

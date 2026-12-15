@@ -150,6 +150,9 @@ pub struct Studio {
     /// the part file as it was before this barcode's operation (None: there was no file),
     /// so Settings > Reset part can take back exactly what this operation wrote
     xml_before: Option<Vec<u8>>,
+    /// the part file could not be read when the part started (share offline): Reset part
+    /// must leave it alone, its old content is unknown
+    xml_before_unknown: bool,
     /// the step values written back to the controller on each scan, by step number (cfg
     /// "scan_program"): first the controller's own, then whatever the app last wrote
     scan_program: Map<String, Value>,
@@ -173,7 +176,7 @@ pub struct Studio {
     /// how the controller shows its count: "remaining" (DEC) or "done" (INC)
     screw_style: String,
     /// the controller's I/O state from its heartbeat: (tool enabled, stop code, screw count)
-    signals: Option<(bool, String, String)>,
+    signals: Option<(bool, String, String, String)>,
     /// newest first: "hh:mm:ss  what changed"
     signal_log: VecDeque<String>,
     /// an OKALL result came since the last heartbeat (its count going back to full is normal)
@@ -198,6 +201,8 @@ pub struct Studio {
     pending_read: Option<Form>,
     sp_wait: Option<(&'static str, i64)>,
     sp_asked: Option<Instant>,
+    /// program reads in a row the controller has not answered (line log 12-09: none for minutes)
+    sp_tries: u32,
     formula: Option<[String; 3]>,
     tool_limits: Option<[f64; 4]>,
     dev_fw: f64,
@@ -262,6 +267,7 @@ impl Studio {
             last_device_count: None,
             saved_result,
             xml_before: None,
+            xml_before_unknown: false,
             scan_program,
             app_wrote_step: false,
             restart_check: None,
@@ -292,6 +298,7 @@ impl Studio {
             pending_read: None,
             sp_wait: None,
             sp_asked: None,
+            sp_tries: 0,
             formula: None,
             tool_limits: None,
             dev_fw: 0.0,
@@ -737,6 +744,12 @@ impl Studio {
             }
             "ANS116" => self.on_ans116(&parts),
             "ANS108" => self.on_ans108(&parts),
+            // not in the manual; seen once (line log 12-09 13:18:24) while the program was
+            // changed on the front panel: take it as "settings changed" and read them again
+            _ if hdr.starts_with("REQ") => {
+                self.signal_event(&format!("Controller sent {{{}}} (settings changed on the controller?)", hdr));
+                self.reread_setpoint(hdr);
+            }
             _ if hdr.starts_with("ANS") => {
                 self.cons(&format!("{} acknowledged", hdr));
                 self.after_write_ack(hdr);
@@ -782,7 +795,7 @@ impl Studio {
         }
         self.set("device_id", g(p, DEVID));
         self.set("jobseq", &format!("{} / {}", g(p, JOB), g(p, SEQ)));
-        self.watch_signals(g(p, TOOLEN) == "1", g(p, TOOLSTOP), g(p, r100::SCREW));
+        self.watch_signals(g(p, TOOLEN) == "1", g(p, TOOLSTOP), g(p, r100::SCREW), g(p, OPMODE));
         if self.restart_check.map(|t| Instant::now() >= t).unwrap_or(false) {
             self.restart_check = None;
             let screw = g(p, r100::SCREW).to_string();
@@ -799,35 +812,49 @@ impl Studio {
     /// Settings-free I/O monitor: the controller reports what its inputs are doing (DISABLE,
     /// GATE sensor, CONFIRM, CLEAR) through its heartbeat once a second. Every change is shown
     /// on Live and written to the frame log, so a station's behaviour can be seen and checked.
-    fn watch_signals(&mut self, enabled: bool, stop: &str, screw: &str) {
-        let now = (enabled, stop.to_string(), screw.to_string());
+    fn watch_signals(&mut self, enabled: bool, stop: &str, screw: &str, mode: &str) {
+        let now = (enabled, stop.to_string(), screw.to_string(), mode.to_string());
         let before = self.signals.replace(now.clone());
-        let (text, tone) = signal_text(enabled, stop);
+        // operation mode 3: someone is in the controller's SET menu (line log 12-09 13:16 and
+        // 13:18: heartbeats 10 s apart, then the program came back with 1 screw instead of 5)
+        let (text, tone) = if mode == "3" { ("Controller in its SET menu", "wait") } else { signal_text(enabled, stop) };
         self.set("io_state", text);
         self.set("io_tone", tone);
-        let Some((was_enabled, was_stop, was_screw)) = before else {
+        let parse = |s: &str| -> Option<(i64, i64)> {
+            let (a, b) = s.split_once('/')?;
+            Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+        };
+        let Some((was_enabled, was_stop, was_screw, was_mode)) = before else {
             self.signal_event(&format!("Controller: {}", text));
+            if let Some((_, t)) = parse(screw) {
+                self.follow_part_total(t);
+            }
             return;
         };
-        if was_enabled != enabled || was_stop != stop {
+        if was_enabled != enabled || was_stop != stop || (was_mode == "3") != (mode == "3") {
             self.signal_event(text);
         }
+        if was_mode == "3" && mode != "3" {
+            // settings may have changed in the menu: read the running step again
+            self.reread_setpoint("left the SET menu");
+        }
         if was_screw != screw && !screw.is_empty() {
-            // the count went back to the start without an OKALL: the sequence was cleared on
-            // the controller (CLEAR input, Left key or the PLC); the part starts over here too
-            let parse = |s: &str| -> Option<(i64, i64)> {
-                let (a, b) = s.split_once('/')?;
-                Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
-            };
             if let (Some((r0, t0)), Some((r1, t1))) = (parse(&was_screw), parse(screw)) {
-                let restarted = if self.screw_style == "done" { r1 == 0 && r0 > 0 } else { r1 == t1 && r0 < t0 };
-                if restarted && !self.okall_seen {
-                    self.signal_event(&format!("Screw count restarted on the controller ({} -> {})", was_screw, screw));
-                    if let Some((done, total)) = self.part_count.as_mut() {
-                        *done = 0;
-                        *total = Some(t1);
-                        self.show_part_count();
-                        self.set("scan_note", "Controller sequence cleared · part count restarted");
+                if t0 != t1 {
+                    self.signal_event(&format!("Screws per part changed on the controller ({} -> {})", t0, t1));
+                    self.follow_part_total(t1);
+                } else {
+                    // the count went back to the start without an OKALL: the sequence was cleared
+                    // on the controller (CLEAR input, Left key or the PLC); the part starts over here too
+                    let restarted = if self.screw_style == "done" { r1 == 0 && r0 > 0 } else { r1 == t1 && r0 < t0 };
+                    if restarted && !self.okall_seen {
+                        self.signal_event(&format!("Screw count restarted on the controller ({} -> {})", was_screw, screw));
+                        if let Some((done, total)) = self.part_count.as_mut() {
+                            *done = 0;
+                            *total = Some(t1);
+                            self.show_part_count();
+                            self.set("scan_note", "Controller sequence cleared · part count restarted");
+                        }
                     }
                 }
             }
@@ -839,6 +866,34 @@ impl Studio {
             }
         }
         self.okall_seen = false;
+    }
+
+    /// The open part has as many screws as the controller's program: when the program changes
+    /// mid-part the part follows it, or it could never finish and every next scan is refused.
+    fn follow_part_total(&mut self, total: i64) {
+        if total <= 0 {
+            return;
+        }
+        let Some((done, t)) = self.part_count.as_mut() else { return };
+        if *t == Some(total) {
+            return;
+        }
+        let done = *done;
+        *t = Some(total);
+        self.show_part_count();
+        if done >= total && !self.barcode.is_empty() {
+            self.signal_event(&format!("Part {} has its {} screws", self.barcode, total));
+            self.part_complete();
+        }
+    }
+
+    /// Forget the running program/step so the next heartbeat reads it again.
+    fn reread_setpoint(&mut self, why: &str) {
+        self.cons(&format!("Reading the running step again: {}", why));
+        self.active_prog = None;
+        self.active_step = None;
+        self.setpoint = None;
+        self.sp_tries = 0;
     }
 
     fn signal_event(&mut self, what: &str) {
@@ -912,8 +967,13 @@ impl Studio {
                 if !detail.is_empty() {
                     self.screw_style = detail.into();
                 }
-                if let Some((_, total)) = self.part_count.as_mut() {
-                    total.get_or_insert(tot);
+                if self.part_count.is_some() {
+                    if let Some((_, total)) = self.part_count.as_mut() {
+                        if total.is_some() && *total != Some(tot) {
+                            self.engine.note(&format!("SIGNAL part total follows the controller: {} screws", tot));
+                        }
+                        *total = Some(tot);
+                    }
                     self.show_part_count();
                 } else {
                     self.set_detail("screw", &format!("{} / {}", rem, tot), detail);
@@ -1019,8 +1079,11 @@ impl Studio {
         if !hidden {
             let entry = self.vendor_entry(p);
             if let Err(e) = self.append_xml(&entry) {
-                self.xml = None;
-                self.scan_error(&format!("XML logging failed: {}", reason(&e)));
+                let mut what = format!("{}: {}", self.xml_file_path, reason(&e));
+                if let Some(local) = self.save_xml_locally(&entry) {
+                    what.push_str(&format!(" · kept on this PC in {}", local.display()));
+                }
+                self.xml_failed(&what);
             }
         }
         // saved first, then shown: whoever sees the result can already find it in the files.
@@ -1315,7 +1378,8 @@ impl Studio {
             self.setpoint = None;
             self.refresh_setpoint();
         } else if self.setpoint.is_none()
-            && self.sp_asked.map(|t| t.elapsed() > Duration::from_secs(5)).unwrap_or(true) {
+            && self.sp_asked.map(|t| t.elapsed() > Duration::from_secs(if self.sp_tries < 3 { 5 } else { 60 }))
+                .unwrap_or(true) {
             // a fresh plug-in can miss the first request: ask again until it is answered
             self.refresh_setpoint();
         }
@@ -1327,6 +1391,10 @@ impl Studio {
             _ => return,
         };
         self.sp_asked = Some(Instant::now());
+        self.sp_tries += 1;
+        if self.sp_tries == 3 {
+            self.engine.note("SIGNAL controller does not answer the program read (CMD124); asking once a minute");
+        }
         let mut delay = 0;
         if self.ctrl_unit.is_none() {
             self.send_simple("CMD108", &["1", "1"], false);
@@ -1341,6 +1409,7 @@ impl Studio {
     fn setpoint_program(&mut self, payload: &[String]) {
         let steps: Vec<i64> = (4..9).map(|i| fnum(g(payload, i), 0.0) as i64).filter(|&s| s > 0).collect();
         self.sp_wait = None;
+        self.sp_tries = 0;
         let step = match steps.last() {
             Some(&s) => s,
             None => return,
@@ -1839,23 +1908,48 @@ impl Studio {
         self.set("scan_note", msg);
     }
 
+    fn xml_folder(&self) -> PathBuf {
+        let dir = config::text(&self.cfg, "xml_dir");
+        if dir.is_empty() { self.data_dir.join("XMLFiles") } else { PathBuf::from(dir) }
+    }
+
+    /// Picks the part file. The folder is often a network share: when this PC cannot reach it
+    /// the part still starts (the file path is kept) and every result tries the share again,
+    /// so a share that comes back is used at once and nothing fails silently.
     fn open_xml(&mut self, barcode: &str) {
         self.xml = None;
         self.xml_file_path.clear();
         self.xml_before = None;
+        self.xml_before_unknown = false;
         if !config::flag(&self.cfg, "xml_enabled", true) {
             return;
         }
-        let dir = config::text(&self.cfg, "xml_dir");
-        let folder = if dir.is_empty() { self.data_dir.join("XMLFiles") } else { PathBuf::from(dir) };
+        let folder = self.xml_folder();
+        let path = folder.join(format!("{}.xml", record::safe_name(barcode)));
+        self.xml_file_path = path.to_string_lossy().into_owned();
+        self.xml = Some(PartXml { path: path.clone() });
         if let Err(e) = std::fs::create_dir_all(&folder) {
-            self.scan_error(&format!("Cannot create folder: {}", reason(&e)));
+            self.xml_before_unknown = true;
+            self.xml_failed(&format!("cannot reach the XML folder {}: {}", folder.display(), reason(&e)));
             return;
         }
-        let path = folder.join(format!("{}.xml", record::safe_name(barcode)));
-        self.xml_before = std::fs::read(&path).ok();
-        self.xml_file_path = path.to_string_lossy().into_owned();
-        self.xml = Some(PartXml { path });
+        match std::fs::read(&path) {
+            Ok(bytes) => self.xml_before = Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                self.xml_before_unknown = true;
+                self.xml_failed(&format!("cannot read {}: {}", path.display(), reason(&e)));
+            }
+        }
+    }
+
+    /// An XML problem is never silent: Live note, a toast and a SIGNAL line in the raw log.
+    fn xml_failed(&mut self, what: &str) {
+        let line = format!("SIGNAL XML NOT SAVED: {}", what);
+        self.cons(&line.replacen("SIGNAL ", "SIGNAL  ", 1));
+        self.engine.note(&line);
+        self.scan_error(&format!("XML not saved · {}", what));
+        self.notice("XML not saved", what, "error");
     }
 
     fn show_part(&mut self, code: &str) {
@@ -1871,10 +1965,12 @@ impl Studio {
         self.xml = None;
         self.xml_file_path.clear();
         self.xml_before = None;
+        self.xml_before_unknown = false;
         self.scan_write_due = false;
         self.set("barcode", "");
         self.set("part_file", "");
         self.set("scan_note", &format!("{} complete · scan the next part", done));
+        self.engine.note(&format!("SIGNAL part {} complete", done));
         self.part_count = None;
     }
 
@@ -1906,29 +2002,51 @@ impl Studio {
             return Ok(());
         }
         if self.xml.is_none() {
-            // Settings > Barcodes > Barcode on: no scan, no XML
-            if config::flag(&self.cfg, "barcode_required", true) {
+            if !self.barcode.is_empty() {
+                // the part's file was dropped (Settings changed): pick it again
+                let code = self.barcode.clone();
+                self.open_xml(&code);
+            } else if config::flag(&self.cfg, "barcode_required", true) {
+                // Settings > Barcodes > Barcode on: no scan, no XML
                 self.set("scan_note", "Not saved to XML · scan the part barcode first");
                 return Ok(());
-            }
-            if !config::flag(&self.cfg, "xml_unassigned", true) {
+            } else if !config::flag(&self.cfg, "xml_unassigned", true) {
                 return Ok(());
+            } else {
+                self.open_xml("NO-BARCODE");
             }
-            self.open_xml("NO-BARCODE");
             if self.xml.is_none() {
                 return Ok(());
             }
         }
-        let fields: String = entry.iter().map(|(k, v)| format!("<{k}>{}</{k}>\r\n", record::xesc(v))).collect();
+        let fields = xml_fields(entry);
         if let Some(x) = &self.xml {
+            if let Some(parent) = x.path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
             x.append(&fields)?;
         }
         if !self.xml_file_path.is_empty() {
             let name = Path::new(&self.xml_file_path).file_name().map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             self.set("scan_note", &format!("Logging \u{2192} {}", name));
+            self.engine.note(&format!("XML saved -> {}", self.xml_file_path));
         }
         Ok(())
+    }
+
+    /// The share refused the result: keep it on this PC (data folder XMLFiles, same file name)
+    /// so it is never lost; the next result tries the share again.
+    fn save_xml_locally(&mut self, entry: &[(&'static str, String)]) -> Option<PathBuf> {
+        let file = Path::new(&self.xml_file_path).file_name()?.to_os_string();
+        let local = self.data_dir.join("XMLFiles");
+        if local == self.xml_folder() {
+            return None;
+        }
+        std::fs::create_dir_all(&local).ok()?;
+        let path = local.join(file);
+        PartXml { path: path.clone() }.append(&xml_fields(entry)).ok()?;
+        Some(path)
     }
 
     fn hide_ng(&self) -> bool {
@@ -1953,11 +2071,20 @@ impl Studio {
     }
 
     fn scan(&mut self, value: &str) -> Result<(), String> {
-        let Some(code) = self.checked_barcode(value)? else { return Ok(()) };
-        if self.start_part(&code)? {
-            self.set("scan_note", &format!("Active part · {}", code));
+        // every PC scan goes in the raw log: a missing XML is then explained by the log alone
+        let result = (|| -> Result<Option<String>, String> {
+            let Some(code) = self.checked_barcode(value)? else { return Ok(None) };
+            if self.start_part(&code)? {
+                self.set("scan_note", &format!("Active part · {}", code));
+            }
+            Ok(Some(code))
+        })();
+        match &result {
+            Ok(Some(code)) => self.engine.note(&format!("SIGNAL scan {} · part {}", code, self.barcode)),
+            Ok(None) => {}
+            Err(e) => self.engine.note(&format!("SIGNAL scan refused: {}", e)),
         }
-        Ok(())
+        result.map(|_| ())
     }
 
     /// Settings > Barcodes rules (upper case, length, prefix), for the PC scanner and the
@@ -2023,13 +2150,16 @@ impl Studio {
         let code = std::mem::take(&mut self.barcode);
         let path = std::mem::take(&mut self.xml_file_path);
         let before = self.xml_before.take();
+        let unknown = std::mem::take(&mut self.xml_before_unknown);
         self.xml = None;
         self.part_count = None;
         self.scan_write_due = false;
         self.set("barcode", "");
         self.set("part_file", "");
         let mut what = "no XML file had been written".to_string();
-        if !path.is_empty() {
+        if unknown && !path.is_empty() {
+            what = format!("{} left as it is (it could not be read when the part started)", path);
+        } else if !path.is_empty() {
             let file = Path::new(&path);
             let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             match before {
@@ -2118,7 +2248,11 @@ impl Studio {
             return;
         }
         // the part's size: the controller's total, as last shown ("rem / total  ·  detail")
-        let raw = self.get("screw");
+        // the controller's program now: its heartbeat, else the count last shown
+        let raw = match &self.signals {
+            Some((_, _, screw, _)) if screw.contains('/') => screw.clone(),
+            _ => self.get("screw"),
+        };
         let count = raw.split("  ·  ").next().unwrap_or("").to_string();
         let total = count.split('/').nth(1).and_then(|t| t.trim().parse::<i64>().ok()).filter(|t| *t > 0);
         self.part_count = Some((0, total));
@@ -2390,10 +2524,7 @@ impl Studio {
                 }
             }
             "scan" => self.scan(&text("code")?)?,
-            "reset_part" => {
-                self.require("engineer")?;
-                self.reset_part()?;
-            }
+            "reset_part" => self.reset_part()?,
             "clear_curve" => {
                 self.curve.clear();
                 self.curve_active = false;
@@ -2647,6 +2778,10 @@ impl Studio {
         self.xml = None;
         self.flush();
     }
+}
+
+fn xml_fields(entry: &[(&'static str, String)]) -> String {
+    entry.iter().map(|(k, v)| format!("<{k}>{}</{k}>\r\n", record::xesc(v))).collect()
 }
 
 pub fn slot_label(i: usize) -> String {
@@ -2959,6 +3094,63 @@ mod tests {
         assert!(!app.frames.iter().any(|l| l.contains("CMD151")));
     }
 
+    /// line log 2026-12-09 13:17-13:19: part scanned at 5 screws, program changed to 1 screw
+    /// on the controller, OKALL came at 00/01 - the part must finish, not wait for 4 more
+    #[test]
+    fn part_follows_a_program_change_on_the_controller() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        app.csv_autosave = false;
+        app.cfg.insert("barcode_required".into(), json!(true));
+        app.on_rx(&req100("1", "0", "05/05"), "REQ100", false);
+        app.scan("FIC30490LZ8").unwrap();
+        assert_eq!(app.get("screw"), "5 / 5  ·  remaining");
+        app.on_rx(&req100("1", "0", "1/1"), "REQ100", false);
+        assert_eq!(app.get("screw"), "1 / 1  ·  remaining");
+        app.on_rx(&frame(&vendor_fields("0000000059", "OKALL", "00/01", "")), "DATA100", false);
+        assert_eq!(app.get("barcode"), "");
+        // so the next part's scan is accepted
+        app.scan("FIC30490LZ9").unwrap();
+        assert_eq!(app.get("barcode"), "FIC30490LZ9");
+    }
+
+    /// one line PC cannot reach the XML share: the result is kept on the PC, the failure is
+    /// shown, and the share is tried again on the next result
+    #[test]
+    fn unreachable_xml_folder_is_reported_and_kept_locally() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        app.csv_autosave = false;
+        app.cfg.insert("barcode_required".into(), json!(true));
+        // a file where the folder should be: the folder can never be made
+        let blocker = t.0.join("share");
+        std::fs::write(&blocker, b"x").unwrap();
+        app.cfg.insert("xml_dir".into(), json!(blocker.join("XMLBarcode").to_string_lossy()));
+        app.scan("FIC00000042").unwrap();
+        app.on_rx(&frame(&vendor_fields("0000070001", "OK___", "01/02", "")), "DATA100", false);
+        assert!(app.get("scan_note").starts_with("XML not saved"), "{}", app.get("scan_note"));
+        assert!(app.frames.iter().any(|l| l.contains("XML NOT SAVED")));
+        let local = t.0.join("XMLFiles").join("FIC00000042.xml");
+        assert_eq!(std::fs::read_to_string(&local).unwrap().matches("<LogEntry>").count(), 1);
+        // the share is back: the next result goes there
+        std::fs::remove_file(&blocker).unwrap();
+        app.on_rx(&frame(&vendor_fields("0000070002", "OKALL", "00/02", "")), "DATA100", false);
+        let shared = blocker.join("XMLBarcode").join("FIC00000042.xml");
+        assert_eq!(std::fs::read_to_string(&shared).unwrap().matches("<LogEntry>").count(), 1);
+    }
+
+    #[test]
+    fn set_menu_and_unknown_controller_frames_are_shown() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        let mut f: Vec<String> = req100("1", "0", "5/5").split(',').map(String::from).collect();
+        f[14] = "3".into();
+        app.on_rx(&f.join(","), "REQ100", false);
+        assert_eq!(app.get("io_state"), "Controller in its SET menu");
+        app.on_rx("REQ104,2026,12,09,13,18,24,2102,7540,1,T35VE00273,C14Z-E01335,0,", "REQ104", false);
+        assert!(app.frames.iter().any(|l| l.contains("REQ104")));
+    }
+
     fn req100(enabled: &str, stop: &str, screw: &str) -> String {
         let mut f = vec![String::new(); 28];
         f[0] = "REQ100".into();
@@ -2978,7 +3170,8 @@ mod tests {
         app.on_rx(&req100("1", "E", "08/08"), "REQ100", false);
         assert_eq!(app.get("io_state"), "Waiting for the sensor (GATE once)");
         app.on_rx(&req100("0", "0", "08/08"), "REQ100", false);
-        assert_eq!(app.get("io_tone"), "bad");
+        // the controller locks the tool after every screw: normal, not an error
+        assert_eq!(app.get("io_tone"), "wait");
         app.on_rx(&req100("1", "0", "08/08"), "REQ100", false);
         app.scan("FIC00000009").unwrap();
         for (n, screw) in ["07/08", "06/08", "05/08"].iter().enumerate() {

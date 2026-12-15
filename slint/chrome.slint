@@ -274,7 +274,7 @@ export component Tabs inherits Rectangle {
         spacing: 0.2 * Theme.rem;
         alignment: start;
         t1 := Tab { y: (parent.height - self.height) / 2; page: "dashboard"; label: "Live"; icon: Icons.dashboard; show-label: root.labels; }
-        t2 := Tab { y: (parent.height - self.height) / 2; page: "log"; label: "Results"; icon: Icons.data-log; hue: Theme.teal; show-label: root.labels; }
+        t2 := Tab { y: (parent.height - self.height) / 2; page: "log"; label: "Results"; icon: Icons.data-log; hue: Theme.teal; show-label: root.labels; locked: root.role == ""; }
         t3 := Tab { y: (parent.height - self.height) / 2; page: "torque"; label: "Torque"; icon: Icons.torque-setup; hue: Theme.amber; show-label: root.labels; locked: root.role == ""; }
         t4 := Tab { y: (parent.height - self.height) / 2; page: "engineering"; label: "Controller"; icon: Icons.controller; hue: Theme.cyan; show-label: root.labels; locked: root.role != "engineer"; }
         t5 := Tab { y: (parent.height - self.height) / 2; page: "connection"; label: "Link"; icon: Icons.connection; hue: Theme.green; show-label: root.labels; locked: root.role != "engineer"; }
