@@ -56,6 +56,8 @@ pub struct Opened {
 #[derive(Clone)]
 enum Timer {
     Connect,
+    /// a scan asked for the running step; no answer yet: write the step read last
+    ScanWrite,
     SendLater { key: &'static str, engine: u64, session: u64, cmd: &'static str, extra: Vec<String>,
                 tc: bool, source: &'static str },
 }
@@ -148,11 +150,23 @@ pub struct Studio {
     /// result when it missed the ack, e.g. right after the app or the link restarted
     saved_result: String,
     /// the part file as it was before this barcode's operation (None: there was no file),
-    /// so Settings > Reset part can take back exactly what this operation wrote
+    /// so Live > Reset part can take back exactly what this operation wrote
     xml_before: Option<Vec<u8>>,
     /// the part file could not be read when the part started (share offline): Reset part
     /// must leave it alone, its old content is unknown
     xml_before_unknown: bool,
+    /// the part's not-yet-sent file in XMLFiles_unsent as it was before this part (None: none)
+    unsent_before: Option<Vec<u8>>,
+    /// next time the results kept on this PC are offered to the share again
+    unsent_next: Option<Instant>,
+    /// the controller's job / sequence: last seen, and the one the open part's total belongs to
+    last_jobseq: Option<(String, String)>,
+    part_seq: Option<(String, String)>,
+    /// screws of the open part counted before the controller's running sequence started: the
+    /// part's total is this plus the sequence's own total (0 unless a job moved sequence mid-part)
+    part_base: i64,
+    /// the heartbeat being handled moved to another sequence (its count going back is not a clear)
+    seq_just_moved: bool,
     /// the step values written back to the controller on each scan, by step number (cfg
     /// "scan_program"): first the controller's own, then whatever the app last wrote
     scan_program: Map<String, Value>,
@@ -181,6 +195,9 @@ pub struct Studio {
     signal_log: VecDeque<String>,
     /// an OKALL result came since the last heartbeat (its count going back to full is normal)
     okall_seen: bool,
+    /// the part's count before a heartbeat showed the controller's count back at the start: the
+    /// last screw's OKALL can arrive after that heartbeat, and then the reset is taken back
+    restart_undo: Option<i64>,
     /// counts curves: the window tells a new tightening's curve from more samples of the same
     /// one by this, never by its first point (a real controller starts every curve the same way)
     curve_id: u64,
@@ -268,6 +285,12 @@ impl Studio {
             saved_result,
             xml_before: None,
             xml_before_unknown: false,
+            unsent_before: None,
+            unsent_next: Some(Instant::now()),
+            last_jobseq: None,
+            part_seq: None,
+            part_base: 0,
+            seq_just_moved: false,
             scan_program,
             app_wrote_step: false,
             restart_check: None,
@@ -281,6 +304,7 @@ impl Studio {
             signals: None,
             signal_log: VecDeque::new(),
             okall_seen: false,
+            restart_undo: None,
             screw_style: "remaining".into(),
             curve_id: 0,
             xml: None,
@@ -525,6 +549,12 @@ impl Studio {
     fn run_timer(&mut self, timer: Timer) {
         match timer {
             Timer::Connect => self.connect(),
+            Timer::ScanWrite => {
+                if self.scan_write_due && !self.barcode.is_empty() && matches!(self.part_count, Some((0, _)) | None) {
+                    self.signal_event("Scan: the controller did not answer the step read; the step read last is written back");
+                    self.write_scan_step();
+                }
+            }
             Timer::SendLater { key, engine, session, cmd, extra, tc, source } => {
                 self.jobs.remove(key);
                 if engine == self.engine.id && self.engine.is_open() && session == self.engine.session_id {
@@ -577,6 +607,9 @@ impl Studio {
         self.link_cancel.store(true, Ordering::SeqCst);
         self.confirmation = None;
         self.last_message_at = None;
+        // the first heartbeat after a reconnect is not compared with one from before the drop
+        // (a count that moved on meanwhile looked like a cleared sequence and reset the part)
+        self.signals = None;
         self.clear_timers();
         self.engine.disconnect();
         self.csv = None;
@@ -795,6 +828,7 @@ impl Studio {
         }
         self.set("device_id", g(p, DEVID));
         self.set("jobseq", &format!("{} / {}", g(p, JOB), g(p, SEQ)));
+        self.seq_just_moved = self.seq_moved(g(p, JOB), g(p, SEQ), g(p, r100::SCREW), false);
         self.watch_signals(g(p, TOOLEN) == "1", g(p, TOOLSTOP), g(p, r100::SCREW), g(p, OPMODE));
         if self.restart_check.map(|t| Instant::now() >= t).unwrap_or(false) {
             self.restart_check = None;
@@ -847,11 +881,13 @@ impl Studio {
                     // the count went back to the start without an OKALL: the sequence was cleared
                     // on the controller (CLEAR input, Left key or the PLC); the part starts over here too
                     let restarted = if self.screw_style == "done" { r1 == 0 && r0 > 0 } else { r1 == t1 && r0 < t0 };
-                    if restarted && !self.okall_seen {
+                    if restarted && !self.okall_seen && !self.seq_just_moved {
                         self.signal_event(&format!("Screw count restarted on the controller ({} -> {})", was_screw, screw));
                         if let Some((done, total)) = self.part_count.as_mut() {
+                            self.restart_undo = Some(*done);
                             *done = 0;
                             *total = Some(t1);
+                            self.part_base = 0;
                             self.show_part_count();
                             self.set("scan_note", "Controller sequence cleared · part count restarted");
                         }
@@ -866,6 +902,39 @@ impl Studio {
             }
         }
         self.okall_seen = false;
+        self.seq_just_moved = false;
+    }
+
+    /// Job mode: the controller went on to another sequence while a part is open. The part goes on
+    /// with that sequence (its total = screws counted so far + what the sequence still needs),
+    /// instead of taking the new sequence's smaller total as its own and finishing early.
+    /// `counted`: this frame is an OK result that is about to be counted. True when it moved.
+    fn seq_moved(&mut self, job: &str, seq: &str, screw: &str, counted: bool) -> bool {
+        let now = (job.trim().to_string(), seq.trim().to_string());
+        if now.0.is_empty() && now.1.is_empty() {
+            return false;
+        }
+        self.last_jobseq = Some(now.clone());
+        let Some((done, _)) = self.part_count else { return false };
+        if self.barcode.is_empty() {
+            return false;
+        }
+        let before = self.part_seq.replace(now.clone());
+        let Some(before) = before.filter(|b| *b != now) else { return false };
+        let Some((a, b)) = screw.split_once('/').and_then(|(a, b)| Some((a.trim().parse::<i64>().ok()?, b.trim().parse::<i64>().ok()?)))
+        else {
+            return false;
+        };
+        let left = if self.screw_style == "done" { (b - a).max(0) } else { a.max(0) };
+        let done_after = done + counted as i64;
+        self.part_base = done_after + left - b;
+        if let Some((_, total)) = self.part_count.as_mut() {
+            *total = Some(self.part_base + b);
+        }
+        self.show_part_count();
+        self.signal_event(&format!("Sequence changed on the controller (job/seq {}/{} -> {}/{}) · part {} goes on: {} screws left",
+                                   before.0, before.1, now.0, now.1, self.barcode, left));
+        true
     }
 
     /// The open part has as many screws as the controller's program: when the program changes
@@ -874,6 +943,7 @@ impl Studio {
         if total <= 0 {
             return;
         }
+        let total = self.part_base + total;
         let Some((done, t)) = self.part_count.as_mut() else { return };
         if *t == Some(total) {
             return;
@@ -968,11 +1038,15 @@ impl Studio {
                     self.screw_style = detail.into();
                 }
                 if self.part_count.is_some() {
+                    let fresh = Some(Self::result_key(p)) != self.last_device_count;
+                    let ok = fresh && status.to_uppercase().starts_with("OK");
+                    self.seq_moved(g(p, JOB), g(p, SEQ), &screw, ok);
+                    let whole = self.part_base + tot;
                     if let Some((_, total)) = self.part_count.as_mut() {
-                        if total.is_some() && *total != Some(tot) {
-                            self.engine.note(&format!("SIGNAL part total follows the controller: {} screws", tot));
+                        if total.is_some() && *total != Some(whole) {
+                            self.engine.note(&format!("SIGNAL part total follows the controller: {} screws", whole));
                         }
-                        *total = Some(tot);
+                        *total = Some(whole);
                     }
                     self.show_part_count();
                 } else {
@@ -1035,7 +1109,13 @@ impl Studio {
             self.counts[1] += 1;
         }
         self.refresh_counts();
+        let undo = self.restart_undo.take();
         if let Some((done, _)) = self.part_count.as_mut() {
+            if let (Some(before), true) = (undo, up.contains("OKALL")) {
+                // the controller wrapped its count at the last screw and its heartbeat came
+                // before this OKALL: not a cleared sequence, the part ends here
+                *done = (*done).max(before);
+            }
             if up.starts_with("OK") {
                 *done += 1;
             }
@@ -1421,9 +1501,10 @@ impl Studio {
     }
 
     fn setpoint_step(&mut self, payload: &[String]) {
-        // the step the scans write back: what the app last wrote, else the controller's own
+        // the step the scans write back is always the controller's own, as read last: a torque
+        // changed on its front panel stays (a saved copy written back would undo it)
         let step_no = fnum(g(payload, 1), 0.0) as i64;
-        if step_no > 0 && (self.app_wrote_step || !self.scan_program.contains_key(&step_no.to_string())) {
+        if step_no > 0 {
             self.app_wrote_step = false;
             self.remember_step(step_no, payload);
         }
@@ -1444,7 +1525,7 @@ impl Studio {
         if self.scan_write_due {
             self.scan_write_due = false;
             if !self.barcode.is_empty() && matches!(self.part_count, Some((0, _)) | None) {
-                self.rewrite_step_for_scan();
+                self.write_scan_step();
             }
         }
         if self.op_loading {
@@ -1921,6 +2002,7 @@ impl Studio {
         self.xml_file_path.clear();
         self.xml_before = None;
         self.xml_before_unknown = false;
+        self.unsent_before = None;
         if !config::flag(&self.cfg, "xml_enabled", true) {
             return;
         }
@@ -1933,9 +2015,18 @@ impl Studio {
             self.xml_failed(&format!("cannot reach the XML folder {}: {}", folder.display(), reason(&e)));
             return;
         }
+        // results of this barcode kept on this PC: into the share before the part starts, so
+        // Reset part never takes them back
+        if let Err(e) = self.send_unsent(&path, None) {
+            self.cons(&format!("Kept results for {} not sent yet: {}", path.display(), reason(&e)));
+        }
+        self.unsent_before = path.file_name().and_then(|n| self.unsent_dir().map(|d| d.join(n)))
+            .and_then(|p| std::fs::read(p).ok());
         match std::fs::read(&path) {
             Ok(bytes) => self.xml_before = Some(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            // file / path not found only: a network name that drops out also reads as NotFound,
+            // and Reset part would then delete a file that holds earlier parts
+            Err(e) if matches!(e.raw_os_error(), Some(2) | Some(3)) || (e.raw_os_error().is_none() && e.kind() == std::io::ErrorKind::NotFound) => {}
             Err(e) => {
                 self.xml_before_unknown = true;
                 self.xml_failed(&format!("cannot read {}: {}", path.display(), reason(&e)));
@@ -1966,6 +2057,8 @@ impl Studio {
         self.xml_file_path.clear();
         self.xml_before = None;
         self.xml_before_unknown = false;
+        self.unsent_before = None;
+        self.part_seq = None;
         self.scan_write_due = false;
         self.set("barcode", "");
         self.set("part_file", "");
@@ -2020,11 +2113,12 @@ impl Studio {
             }
         }
         let fields = xml_fields(entry);
-        if let Some(x) = &self.xml {
-            if let Some(parent) = x.path.parent() {
-                std::fs::create_dir_all(parent)?;
+        if let Some(target) = self.xml.as_ref().map(|x| x.path.clone()) {
+            // results kept on this PC while the share was down go first, in their order
+            let sent = self.send_unsent(&target, Some(fields))?;
+            if sent > 0 {
+                self.notice("XML sent", &format!("{} result(s) kept on this PC were added to the part file.", sent), "success");
             }
-            x.append(&fields)?;
         }
         if !self.xml_file_path.is_empty() {
             let name = Path::new(&self.xml_file_path).file_name().map(|n| n.to_string_lossy().into_owned())
@@ -2035,18 +2129,87 @@ impl Studio {
         Ok(())
     }
 
-    /// The share refused the result: keep it on this PC (data folder XMLFiles, same file name)
-    /// so it is never lost; the next result tries the share again.
+    /// The share refused the result: keep it on this PC (data folder XMLFiles_unsent, same file
+    /// name) so it is never lost. The part's next result, and a retry once a minute, add the kept
+    /// results to the share file in their order and then remove them here.
     fn save_xml_locally(&mut self, entry: &[(&'static str, String)]) -> Option<PathBuf> {
         let file = Path::new(&self.xml_file_path).file_name()?.to_os_string();
-        let local = self.data_dir.join("XMLFiles");
-        if local == self.xml_folder() {
-            return None;
-        }
+        let local = self.unsent_dir()?;
         std::fs::create_dir_all(&local).ok()?;
         let path = local.join(file);
         PartXml { path: path.clone() }.append(&xml_fields(entry)).ok()?;
+        self.unsent_next.get_or_insert_with(|| Instant::now() + Duration::from_secs(60));
         Some(path)
+    }
+
+    /// Where results wait for the share; None when the XML folder is this PC's own folder.
+    fn unsent_dir(&self) -> Option<PathBuf> {
+        let local = self.data_dir.join("XMLFiles_unsent");
+        let folder = self.xml_folder();
+        if local == folder {
+            return None;
+        }
+        Some(local)
+    }
+
+    /// The results of `name` kept on this PC, in their order ([] when there are none).
+    fn unsent_entries(&self, name: &std::ffi::OsStr) -> std::io::Result<(Option<PathBuf>, Vec<String>)> {
+        let Some(dir) = self.unsent_dir() else { return Ok((None, Vec::new())) };
+        let path = dir.join(name);
+        let entries = PartXml::entries(&path)?;
+        Ok((Some(path), entries))
+    }
+
+    /// Adds `name`'s kept results (then `extra`) to the share file in one write and forgets them
+    /// here. Returns how many kept results went to the share.
+    fn send_unsent(&mut self, target: &Path, extra: Option<String>) -> std::io::Result<usize> {
+        let Some(name) = target.file_name() else { return Ok(0) };
+        let (kept, mut entries) = self.unsent_entries(name)?;
+        let sent = entries.len();
+        if sent == 0 && extra.is_none() {
+            return Ok(0);
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        entries.extend(extra);
+        PartXml { path: target.to_path_buf() }.append_many(&entries)?;
+        if let (Some(kept), true) = (kept, sent > 0) {
+            if let Err(e) = std::fs::remove_file(&kept) {
+                // in the share now: a copy left here would be sent twice
+                self.cons(&format!("Could not remove {}: {}", kept.display(), reason(&e)));
+                let _ = std::fs::write(&kept, b"");
+            }
+            let line = format!("SIGNAL XML sent from this PC: {} kept result(s) -> {}", sent, target.display());
+            self.cons(&line.replacen("SIGNAL ", "SIGNAL  ", 1));
+            self.engine.note(&line);
+        }
+        Ok(sent)
+    }
+
+    /// Once a minute while results wait on this PC: offer them to the share again.
+    fn retry_unsent(&mut self) {
+        self.unsent_next = None;
+        let Some(dir) = self.unsent_dir() else { return };
+        let Ok(list) = std::fs::read_dir(&dir) else { return };
+        let names: Vec<std::ffi::OsString> = list.flatten()
+            .filter(|e| e.path().extension().map(|x| x.eq_ignore_ascii_case("xml")).unwrap_or(false))
+            .map(|e| e.file_name())
+            .collect();
+        let (mut sent, mut waiting) = (0, 0);
+        let folder = self.xml_folder();
+        for name in names {
+            match self.send_unsent(&folder.join(&name), None) {
+                Ok(n) => sent += n,
+                Err(_) => waiting += 1,
+            }
+        }
+        if waiting > 0 {
+            self.unsent_next = Some(Instant::now() + Duration::from_secs(60));
+        }
+        if sent > 0 {
+            self.notice("XML sent", &format!("{} result(s) kept on this PC were added to the XML folder.", sent), "success");
+        }
     }
 
     fn hide_ng(&self) -> bool {
@@ -2141,28 +2304,22 @@ impl Studio {
         Ok(true)
     }
 
-    /// Settings > Reset part: stop the open part and take back its XML: the file goes back to
+    /// Live > Reset part (anyone): stop the open part and take back its XML: the file goes back to
     /// how it was before this operation (deleted when this operation created it).
     fn reset_part(&mut self) -> Result<(), String> {
         if self.barcode.is_empty() {
             return Err("No part is in progress.".into());
         }
-        let code = std::mem::take(&mut self.barcode);
-        let path = std::mem::take(&mut self.xml_file_path);
-        let before = self.xml_before.take();
-        let unknown = std::mem::take(&mut self.xml_before_unknown);
-        self.xml = None;
-        self.part_count = None;
-        self.scan_write_due = false;
-        self.set("barcode", "");
-        self.set("part_file", "");
+        // the file first: when the share refuses it, the part stays open (Reset part can be
+        // pressed again) instead of being dropped with its XML half taken back
+        let path = self.xml_file_path.clone();
         let mut what = "no XML file had been written".to_string();
-        if unknown && !path.is_empty() {
+        if self.xml_before_unknown && !path.is_empty() {
             what = format!("{} left as it is (it could not be read when the part started)", path);
         } else if !path.is_empty() {
             let file = Path::new(&path);
             let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            match before {
+            match &self.xml_before {
                 Some(bytes) => {
                     std::fs::write(file, bytes).map_err(|e| format!("{}: {}", path, reason(&e)))?;
                     what = format!("{} put back as it was before this part", name);
@@ -2174,7 +2331,25 @@ impl Studio {
                 None => {}
             }
         }
-        self.signal_event(&format!("Part {} reset in Settings · {}", code, what));
+        // this part's results kept on this PC (share down) are taken back as well
+        if let Some(kept) = Path::new(&path).file_name().and_then(|n| self.unsent_dir().map(|d| d.join(n))) {
+            match &self.unsent_before {
+                Some(bytes) => { let _ = std::fs::write(&kept, bytes); }
+                None => { let _ = std::fs::remove_file(&kept); }
+            }
+        }
+        let code = std::mem::take(&mut self.barcode);
+        self.xml_file_path.clear();
+        self.xml_before = None;
+        self.xml_before_unknown = false;
+        self.unsent_before = None;
+        self.xml = None;
+        self.part_count = None;
+        self.part_seq = None;
+        self.scan_write_due = false;
+        self.set("barcode", "");
+        self.set("part_file", "");
+        self.signal_event(&format!("Part {} reset on Live · {}", code, what));
         self.set("scan_note", &format!("{} reset · {} · scan the next part", code, what));
         self.notice("Part reset", &format!("{}: {}.", code, what), "success");
         Ok(())
@@ -2182,13 +2357,30 @@ impl Studio {
 
     /// Settings > Barcodes > "Start the screw count again on each scan": the controller has no
     /// command that restarts its count, but writing a step does (line log 2026-12-07: a step
-    /// write took it from 1/5 back to 5/5). So each scan writes the saved step back unchanged.
+    /// write took it from 1/5 back to 5/5). So each scan reads the running step from the
+    /// controller and writes exactly that back: settings changed on its front panel are kept.
     fn rewrite_step_for_scan(&mut self) {
         if !config::flag(&self.cfg, "scan_reset_screws", true) {
             return;
         }
         if self.require_connected().is_err() {
             self.signal_event("Scan: controller offline, its screw count was not restarted");
+            return;
+        }
+        self.scan_write_due = true;
+        if self.active_prog.is_none() {
+            self.signal_event("Scan: the running step is not read yet; it is written once read");
+            return;
+        }
+        self.sp_tries = 0;
+        self.refresh_setpoint();
+        self.after(3000, Timer::ScanWrite);
+    }
+
+    /// Writes the running step back as read from the controller (see rewrite_step_for_scan).
+    fn write_scan_step(&mut self) {
+        if !config::flag(&self.cfg, "scan_reset_screws", true) || self.require_connected().is_err() {
+            self.scan_write_due = false;
             return;
         }
         let Some(step) = self.active_step else {
@@ -2229,6 +2421,9 @@ impl Studio {
         carry_readback(&mut payload, readback, "1", (1, 13));
         payload[STEP_NO] = step.to_string();
         let values: Vec<Value> = payload.iter().map(|v| s(v)).collect();
+        if self.scan_program.get(&step.to_string()).and_then(Value::as_array) == Some(&values) {
+            return; // read again, unchanged
+        }
         self.scan_program.insert(step.to_string(), Value::Array(values));
         let mut change = Map::new();
         change.insert("scan_program".into(), Value::Object(self.scan_program.clone()));
@@ -2256,6 +2451,9 @@ impl Studio {
         let count = raw.split("  ·  ").next().unwrap_or("").to_string();
         let total = count.split('/').nth(1).and_then(|t| t.trim().parse::<i64>().ok()).filter(|t| *t > 0);
         self.part_count = Some((0, total));
+        self.part_base = 0;
+        self.part_seq = self.last_jobseq.clone();
+        self.restart_undo = None;
         self.show_part_count();
         self.cons("Screw count started again for the new part");
     }
@@ -2516,11 +2714,18 @@ impl Studio {
             "confirm" => {
                 let id = msg.get("id").and_then(Value::as_u64);
                 let accept = msg.get("accept").and_then(Value::as_bool).unwrap_or(false);
-                if let Some((token, link, role, act)) = self.confirmation.take() {
-                    if Some(token) == id && link == self.link_id && role == self.role && accept {
-                        self.require_connected()?;
-                        self.run_action(act);
+                let pending = self.confirmation.take();
+                match pending {
+                    Some((token, link, role, act)) if Some(token) == id && link == self.link_id && role == self.role => {
+                        if accept {
+                            self.require_connected()?;
+                            self.run_action(act);
+                        }
                     }
+                    // the link dropped or the engineer signed out while the dialog was open:
+                    // nothing was sent, so say so instead of closing quietly
+                    _ if accept => self.notice("Not sent", "The connection or sign-in changed while the dialog was open · nothing was written. Try again.", "warning"),
+                    _ => {}
                 }
             }
             "scan" => self.scan(&text("code")?)?,
@@ -2590,7 +2795,10 @@ impl Studio {
                         return Err("Choose System, Light or Dark.".into());
                     }
                 }
-                let xml_dir_changed = changes.contains_key("xml_dir");
+                // the window sends every field on each save: only a different folder counts, or
+                // the open part file is re-opened and Reset part would lose what it must put back
+                let xml_dir_changed = changes.get("xml_dir").map(config::value_text)
+                    .map_or(false, |d| d.trim() != config::text(&self.cfg, "xml_dir").trim());
                 self.save_preferences(changes)?;
                 let csv = config::flag(&self.cfg, "csv_autosave", true);
                 self.set_csv_autosave(csv);
@@ -2699,6 +2907,9 @@ impl Studio {
             }
         }
         let now = Instant::now();
+        if self.unsent_next.map(|t| now >= t).unwrap_or(false) {
+            self.retry_unsent();
+        }
         while let Some(Reverse((when, key))) = self.timers.peek().copied() {
             if when > now {
                 break;
@@ -3130,13 +3341,124 @@ mod tests {
         app.on_rx(&frame(&vendor_fields("0000070001", "OK___", "01/02", "")), "DATA100", false);
         assert!(app.get("scan_note").starts_with("XML not saved"), "{}", app.get("scan_note"));
         assert!(app.frames.iter().any(|l| l.contains("XML NOT SAVED")));
-        let local = t.0.join("XMLFiles").join("FIC00000042.xml");
+        let local = t.0.join("XMLFiles_unsent").join("FIC00000042.xml");
         assert_eq!(std::fs::read_to_string(&local).unwrap().matches("<LogEntry>").count(), 1);
-        // the share is back: the next result goes there
+        // the share is back: the kept result goes there first, then the new one
         std::fs::remove_file(&blocker).unwrap();
         app.on_rx(&frame(&vendor_fields("0000070002", "OKALL", "00/02", "")), "DATA100", false);
         let shared = blocker.join("XMLBarcode").join("FIC00000042.xml");
-        assert_eq!(std::fs::read_to_string(&shared).unwrap().matches("<LogEntry>").count(), 1);
+        let text = std::fs::read_to_string(&shared).unwrap();
+        assert_eq!(text.matches("<LogEntry>").count(), 2);
+        assert!(text.find("0000070001").unwrap() < text.find("0000070002").unwrap());
+        assert!(!local.exists());
+    }
+
+    /// results kept on this PC reach the share by themselves once it is back (no new result needed)
+    #[test]
+    fn kept_results_are_sent_when_the_share_comes_back() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        app.csv_autosave = false;
+        app.cfg.insert("barcode_required".into(), json!(true));
+        let blocker = t.0.join("share");
+        std::fs::write(&blocker, b"x").unwrap();
+        app.cfg.insert("xml_dir".into(), json!(blocker.join("XMLBarcode").to_string_lossy()));
+        app.scan("FIC00000043").unwrap();
+        app.on_rx(&frame(&vendor_fields("0000071001", "OK___", "01/02", "")), "DATA100", false);
+        app.on_rx(&frame(&vendor_fields("0000071002", "OKALL", "00/02", "")), "DATA100", false);
+        assert_eq!(app.get("barcode"), "");
+        let local = t.0.join("XMLFiles_unsent").join("FIC00000043.xml");
+        assert_eq!(std::fs::read_to_string(&local).unwrap().matches("<LogEntry>").count(), 2);
+        assert!(app.unsent_next.is_some());
+        app.retry_unsent(); // still down: kept, tried again later
+        assert!(local.exists() && app.unsent_next.is_some());
+        std::fs::remove_file(&blocker).unwrap();
+        app.retry_unsent();
+        let shared = blocker.join("XMLBarcode").join("FIC00000043.xml");
+        let text = std::fs::read_to_string(&shared).unwrap();
+        assert_eq!(text.matches("<LogEntry>").count(), 2);
+        assert!(text.find("0000071001").unwrap() < text.find("0000071002").unwrap());
+        assert!(!local.exists() && app.unsent_next.is_none());
+    }
+
+    /// Reset part takes back what the part kept on this PC too
+    #[test]
+    fn reset_part_takes_back_kept_results() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        app.csv_autosave = false;
+        app.cfg.insert("barcode_required".into(), json!(true));
+        let blocker = t.0.join("share");
+        std::fs::write(&blocker, b"x").unwrap();
+        app.cfg.insert("xml_dir".into(), json!(blocker.join("XMLBarcode").to_string_lossy()));
+        app.scan("FIC00000044").unwrap();
+        app.on_rx(&frame(&vendor_fields("0000072001", "OK___", "01/02", "")), "DATA100", false);
+        let local = t.0.join("XMLFiles_unsent").join("FIC00000044.xml");
+        assert!(local.exists());
+        app.reset_part().unwrap();
+        assert!(!local.exists());
+    }
+
+    fn req100_seq(job: &str, seq: &str, screw: &str) -> String {
+        let mut f: Vec<String> = req100("1", "0", screw).split(',').map(String::from).collect();
+        f[r100::JOB] = job.into();
+        f[r100::SEQ] = seq.into();
+        f.join(",")
+    }
+
+    /// job mode: the controller moves to a sequence with fewer screws while a part is open; the
+    /// part goes on with that sequence instead of finishing at once
+    #[test]
+    fn job_sequence_with_fewer_screws_does_not_finish_the_part() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        app.csv_autosave = false;
+        app.cfg.insert("barcode_required".into(), json!(true));
+        app.on_rx(&req100_seq("01", "01", "05/05"), "REQ100", false);
+        app.scan("FIC00000045").unwrap();
+        let ok = |n: &str, screw: &str, seq: &str| {
+            let mut f = vendor_fields(n, "OK___", screw, "");
+            for (i, v) in f.iter_mut() {
+                if *i == d100::SEQ { *v = seq.into(); }
+            }
+            frame(&f)
+        };
+        app.on_rx(&ok("0000073001", "04/05", "01"), "DATA100", false);
+        app.on_rx(&ok("0000073002", "03/05", "01"), "DATA100", false);
+        app.on_rx(&ok("0000073003", "02/05", "01"), "DATA100", false);
+        // sequence 2 has 2 screws: 3 done >= 2 used to finish the part here
+        app.on_rx(&req100_seq("01", "02", "02/02"), "REQ100", false);
+        assert_eq!(app.get("barcode"), "FIC00000045");
+        assert_eq!(app.part_count, Some((3, Some(5))));
+        app.on_rx(&ok("0000073004", "01/02", "02"), "DATA100", false);
+        assert_eq!(app.get("barcode"), "FIC00000045");
+        app.on_rx(&ok("0000073005", "00/02", "02"), "DATA100", false);
+        assert_eq!(app.get("barcode"), "");
+    }
+
+    /// the same move seen first in a result (no heartbeat between)
+    #[test]
+    fn job_sequence_move_seen_in_a_result() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        app.csv_autosave = false;
+        app.cfg.insert("barcode_required".into(), json!(true));
+        app.on_rx(&req100_seq("01", "01", "03/03"), "REQ100", false);
+        app.scan("FIC00000046").unwrap();
+        let ok = |n: &str, screw: &str, seq: &str| {
+            let mut f = vendor_fields(n, "OK___", screw, "");
+            for (i, v) in f.iter_mut() {
+                if *i == d100::SEQ { *v = seq.into(); }
+            }
+            frame(&f)
+        };
+        app.on_rx(&ok("0000074001", "02/03", "01"), "DATA100", false);
+        app.on_rx(&ok("0000074002", "01/03", "01"), "DATA100", false);
+        // first screw of a 2-screw sequence 2: 3 counted >= 2 must not end the part
+        app.on_rx(&ok("0000074003", "01/02", "02"), "DATA100", false);
+        assert_eq!(app.get("barcode"), "FIC00000046");
+        app.on_rx(&ok("0000074004", "00/02", "02"), "DATA100", false);
+        assert_eq!(app.get("barcode"), "");
     }
 
     #[test]
@@ -3306,7 +3628,7 @@ mod tests {
     }
 
     #[test]
-    fn a_step_read_back_is_kept_for_scans_until_the_app_writes_one() {
+    fn scans_write_back_the_step_as_read_last() {
         let t = temp();
         let (mut app, _) = studio(&t.0);
         let rb = |tq: &str| -> Vec<String> {
@@ -3316,9 +3638,7 @@ mod tests {
         app.setpoint_step(&rb("11.52"));
         let saved = |app: &Studio| app.scan_program["1"][7].as_str().unwrap().to_string();
         assert_eq!(saved(&app), "11.52");
-        app.setpoint_step(&rb("9.22")); // changed on the controller: scans keep the saved step
-        assert_eq!(saved(&app), "11.52");
-        app.app_wrote_step = true; // written from the app: that becomes the saved step
+        // changed on the controller's front panel: the next scan writes the new torque, never the old
         app.setpoint_step(&rb("9.22"));
         assert_eq!(saved(&app), "9.22");
         assert_eq!(app.scan_program["1"].as_array().unwrap().len(), 21);

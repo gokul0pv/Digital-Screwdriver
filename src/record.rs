@@ -21,39 +21,84 @@ const TAIL: &str = "</LogEntries>";
 
 impl PartXml {
     pub fn append(&self, fields: &str) -> io::Result<()> {
+        self.append_many(&[fields.to_string()])
+    }
+
+    /// The fields of every <LogEntry> in a part file, oldest first (a missing file has none).
+    pub fn entries(path: &Path) -> io::Result<Vec<String>> {
+        let bytes = match retry(|| fs::read(path)) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let text = String::from_utf8(bytes)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the part file is not UTF-8 text"))?;
+        let mut out = Vec::new();
+        let mut rest = text.as_str();
+        while let Some(a) = rest.find("<LogEntry>\r\n") {
+            let from = a + "<LogEntry>\r\n".len();
+            let Some(b) = rest[from..].find("</LogEntry>") else { break };
+            out.push(rest[from..from + b].to_string());
+            rest = &rest[from + b + "</LogEntry>".len()..];
+        }
+        Ok(out)
+    }
+
+    /// Adds entries in one rewrite: all of them reach the file, or none.
+    pub fn append_many(&self, entries: &[String]) -> io::Result<()> {
         let mut body = HEAD.to_string();
-        match fs::read(&self.path) {
+        match retry(|| fs::read(&self.path)) {
             Ok(bytes) => {
                 let text = String::from_utf8(bytes)
                     .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the part file is not UTF-8 text"))?;
-                if text.starts_with("<LogEntries>") {
-                    if let Some(end) = text.rfind(TAIL) {
-                        body = text[..end].to_string();
+                // a BOM or a blank line in front (file touched by another program) is still ours
+                let lead = text.trim_start_matches('\u{feff}').trim_start();
+                match lead.rfind(TAIL).filter(|_| lead.starts_with("<LogEntries>")) {
+                    Some(end) => body = lead[..end].to_string(),
+                    None if lead.is_empty() => {}
+                    None => {
+                        // not a part file we can extend: keep it aside instead of writing over it
+                        let mut aside = self.path.clone().into_os_string();
+                        aside.push(format!(".damaged-{}", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+                        retry(|| fs::rename(&self.path, &aside))?;
                     }
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        let text = format!("{}<LogEntry>\r\n{}</LogEntry>\r\n{}", body, fields, TAIL);
+        for fields in entries {
+            body.push_str(&format!("<LogEntry>\r\n{}</LogEntry>\r\n", fields));
+        }
+        let text = format!("{}{}", body, TAIL);
         let mut temp = self.path.clone().into_os_string();
         temp.push(".tmp");
         let temp = PathBuf::from(temp);
         fs::write(&temp, text.as_bytes())?;
         // a share file the pick-up program has open for a moment refuses the swap: try again
-        let mut tries = 0;
-        loop {
-            match fs::rename(&temp, &self.path) {
-                Ok(()) => return Ok(()),
-                Err(e) if tries < 10 && matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::Other) => {
-                    tries += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                }
-                Err(e) => {
-                    let _ = fs::remove_file(&temp);
-                    return Err(e);
-                }
+        retry(|| fs::rename(&temp, &self.path)).map_err(|e| {
+            let _ = fs::remove_file(&temp);
+            e
+        })
+    }
+}
+
+/// A file the pick-up program holds open for a moment: access denied (5), sharing (32) or lock
+/// (33) violation. Rust reports 32/33 as an uncategorised error, so the raw code is checked.
+fn busy(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(5) | Some(32) | Some(33)) || e.kind() == io::ErrorKind::PermissionDenied
+}
+
+/// Tries `op` up to 11 times, 100 ms apart, while the file is busy.
+fn retry<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut tries = 0;
+    loop {
+        match op() {
+            Err(e) if tries < 10 && busy(&e) => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
+            r => return r,
         }
     }
 }
@@ -185,6 +230,27 @@ mod tests {
         assert_eq!(csv_row(&["a", "b,c", "d\"e"]), "a,\"b,c\",\"d\"\"e\"\r\n");
         assert_eq!(safe_name("AB/12 x"), "AB12x");
         assert_eq!(safe_name("///"), "SESSION");
+    }
+
+    #[test]
+    fn part_file_with_bom_is_extended_and_a_foreign_file_is_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("kltcg_rec_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("P1.xml");
+        fs::write(&path, "\u{feff}\r\n<LogEntries>\r\n<LogEntry>\r\nA</LogEntry>\r\n</LogEntries>").unwrap();
+        PartXml { path: path.clone() }.append("B").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(),
+                   "<LogEntries>\r\n<LogEntry>\r\nA</LogEntry>\r\n<LogEntry>\r\nB</LogEntry>\r\n</LogEntries>");
+        let other = dir.join("P2.xml");
+        fs::write(&other, "not a part file").unwrap();
+        PartXml { path: other.clone() }.append("C").unwrap();
+        assert_eq!(fs::read_to_string(&other).unwrap(), "<LogEntries>\r\n<LogEntry>\r\nC</LogEntry>\r\n</LogEntries>");
+        let kept: Vec<_> = fs::read_dir(&dir).unwrap().filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("P2.xml.damaged-")).collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(fs::read_to_string(kept[0].path()).unwrap(), "not a part file");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

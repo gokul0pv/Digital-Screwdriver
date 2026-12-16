@@ -1,7 +1,8 @@
 //! Serial / TCP transport and the KL-TCG conversation (port of protocol/engine.py + transport.py).
 //!
 //! The ack is {CMD100,<PC Y,M,D,h,m,s,CHK,KEY>,1,1,} built from the PC clock, sent after
-//! DATA100, REQ100, REQ101, ANS108, ANS116, ANS124, ANS155 and ANS156.
+//! DATA100, ANS108, ANS116, ANS124, ANS155, ANS156 and every REQ frame (REQ100, REQ101 and the
+//! undocumented REQ104/REQ105 seen on the line: an unanswered request is sent again and again).
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -475,6 +476,11 @@ fn rx_loop(shared: Arc<Shared>, mut link: Link) {
     }
 }
 
+/// The controller waits for a CMD100 after these; every REQ is a request, known or not.
+pub fn needs_ack(hdr: &str) -> bool {
+    ACK_AFTER.contains(&hdr) || (hdr.len() == 6 && hdr.starts_with("REQ") && hdr[3..].bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn dispatch(shared: &Shared, body: String, truncated: bool) {
     if body.is_empty() {
         return;
@@ -482,7 +488,7 @@ fn dispatch(shared: &Shared, body: String, truncated: bool) {
     shared.rx.fetch_add(1, Ordering::SeqCst);
     shared.raw(&format!("RX {{{}}}{}", body, if truncated { "   <TRUNCATED>" } else { "" }));
     let hdr = body.split(',').next().unwrap_or("").to_string();
-    let ack = !truncated && ACK_AFTER.contains(&hdr.as_str());
+    let ack = !truncated && needs_ack(&hdr);
     shared.put(EngineEvent::Rx { body, hdr, truncated });
     if ack && shared.auto_ack.load(Ordering::SeqCst) {
         let mut fields = pc_stamp();
@@ -510,6 +516,16 @@ pub fn candidate_ports(preferred: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_controller_request_is_acknowledged() {
+        for hdr in ["REQ100", "REQ101", "REQ104", "REQ105", "DATA100", "ANS124"] {
+            assert!(needs_ack(hdr), "{}", hdr);
+        }
+        for hdr in ["DATA101", "ANS121", "REQ", "REQX12", "CMD100"] {
+            assert!(!needs_ack(hdr), "{}", hdr);
+        }
+    }
 
     #[test]
     fn telnet_options_are_refused_and_removed() {

@@ -69,7 +69,7 @@ component BarcodeCard inherits Card {
         spacing: Theme.gap;
         alignment: start;
         SectionTitle { text: "Barcodes"; icon: Icons.barcode; hue: Theme.cyan; }
-        Toggle { text: "Barcode"; hint: root.required ? "on: XML is saved only for a part whose barcode was scanned" : "off: results without a scan go to NO-BARCODE.xml"; checked <=> root.required; }
+        Toggle { text: "Barcode"; hint: root.required ? "on: XML is saved only for a part whose barcode was scanned" : "off: results count without a scan"; checked <=> root.required; }
         HorizontalLayout {
             spacing: Theme.gap;
             Field {
@@ -88,7 +88,7 @@ component BarcodeCard inherits Card {
         }
         Toggle { text: "Check barcodes before a part starts"; checked <=> root.enforce; }
         Toggle { text: "Change barcodes to upper case"; checked <=> root.upper; }
-        Toggle { text: "Start the screw count again on each scan"; hint: "writes the saved step back to the controller, so its count starts from screw 1"; checked <=> root.reset-screws; }
+        Toggle { text: "Start the screw count again on each scan"; hint: "reads the controller's running step and writes it back unchanged, so its count starts from screw 1"; checked <=> root.reset-screws; }
     }
 }
 
@@ -96,6 +96,7 @@ component FilesCard inherits Card {
     in-out property <string> folder;
     in-out property <bool> xml;
     in-out property <bool> hide-ng;
+    in-out property <bool> unassigned;
     in-out property <bool> csv;
     VerticalLayout {
         padding: Theme.pad;
@@ -123,6 +124,7 @@ component FilesCard inherits Card {
             }
         }
         Toggle { text: "Save one XML file per part"; hint: "<barcode>.xml in the vendor layout"; checked <=> root.xml; }
+        Toggle { text: "Save results without a barcode"; hint: "Barcode switch off: results with no part scanned go to NO-BARCODE.xml"; checked <=> root.unassigned; }
         Toggle { text: "Hide NG results in saved files"; hint: "XML and CSV (Excel) keep OK results only"; checked <=> root.hide-ng; }
         Toggle { text: "Auto-save every result to CSV"; checked <=> root.csv; }
     }
@@ -224,6 +226,7 @@ export component PrefsPage inherits Rectangle {
                     folder <=> root.folder;
                     xml <=> root.xml;
                     hide-ng <=> root.hide-ng;
+                    unassigned <=> root.unassigned;
                     csv <=> root.csv;
                 }
             }
@@ -239,6 +242,7 @@ export component PrefsPage inherits Rectangle {
                 folder <=> root.folder;
                 xml <=> root.xml;
                 hide-ng <=> root.hide-ng;
+                unassigned <=> root.unassigned;
                 csv <=> root.csv;
             }
                     Card {

@@ -266,7 +266,7 @@ export component AppWindow inherits Window {
             close => { root.answer-ask(false); }
             DialogBody {
                 Caption {
-                    text: Store.ask-action == "reset-part" ? "Part " + Store.barcode + " is stopped and its XML file is deleted. The next barcode can be scanned." : Store.ask-action == "reset" ? "OK, NG and OK ALL go back to 0. Saved results stay in the results log." : "The view is emptied. Files already saved on disk stay.";
+                    text: Store.ask-action == "reset-part" ? (Store.barcode == "" ? "No part is open now." : "Part " + Store.barcode + " is stopped and its XML file goes back to how it was before this part (deleted if this part made it). The next barcode can be scanned.") : Store.ask-action == "reset" ? "OK, NG and OK ALL go back to 0. Saved results stay in the results log." : "The view is emptied. Files already saved on disk stay.";
                 }
             }
             DialogFooter {

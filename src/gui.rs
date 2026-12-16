@@ -26,6 +26,8 @@ slint::include_modules!();
 const MAX_ROWS: usize = 50_000;
 const MAX_LINES: usize = 250;
 const RECENT: usize = 60;
+/// shortest text taken as a scan when no Enter ends it (scanner typing anywhere)
+const MIN_SCAN: usize = 4;
 const DESIGN: (f32, f32) = (1380.0, 900.0);
 
 pub fn message_box(title: &str, text: &str) {
@@ -457,7 +459,7 @@ struct Gui {
     // pages and sign-in
     page: String,
     pending_page: Option<String>,
-    /// an action waiting for a sign-in (Live > Reset part)
+    /// wrong passwords typed in the open sign-in dialog
     signin_fails: i32,
     confirm_id: u64,
     // a scanner typing while no text box has the keyboard
@@ -883,6 +885,13 @@ impl Gui {
                 store.set_signin_error(ss(""));
             }
         }
+        if role_changed && self.role().is_empty() {
+            // signed out: a write waiting for Send and the password dialog belong to the old role
+            let ui = self.ui();
+            let store = ui.global::<Store>();
+            store.set_confirm_open(false);
+            store.set_pw_open(false);
+        }
         if role_changed {
             // after a sign-in, open the page that asked for it
             if let Some(pending) = self.pending_page.clone() {
@@ -1273,7 +1282,8 @@ impl Gui {
         self.scan_timer.stop();
         let code = self.scan_buffer.trim().to_string();
         self.scan_buffer.clear();
-        if !code.is_empty() {
+        // a stray key press (or two) while no text box has the keyboard is not a scan
+        if code.chars().count() >= MIN_SCAN {
             self.send(json!({"action": "scan", "code": code}));
         }
     }
@@ -1415,6 +1425,10 @@ impl Gui {
         self.driver.result_at = Some(now);
         self.driver.result_curve = had_run && !self.curve.is_empty();
         if !self.motion {
+            if !had_run {
+                // no curve came (LAN/WiFi): still draw the trace modelled from the result
+                self.model_from_result();
+            }
             self.finish_run();
             return;
         }
@@ -1436,21 +1450,42 @@ impl Gui {
         // no curve before this result: over LAN (and WiFi) the KL-TCG sends no {DATA101} at all,
         // so the trace is modelled from the result (its torque over its fastening time) and the
         // tool plays it at once; a real curve that still follows is drawn and played instead
-        let ftime = parse_float(&self.metric("time").0).filter(|s| *s > 0.0).unwrap_or(0.5);
-        let final_tq = self.last.as_ref().and_then(|r| parse_float(&r.torque)).unwrap_or(0.0);
+        let ftime = self.result_ftime();
         let dur = ftime.clamp(PLAY_MIN, PLAY_MAX);
-        if final_tq > 0.0 {
-            self.curve = modeled_curve(ftime, final_tq);
-            self.modeled = true;
-            self.modeled_n += 1;
-            self.curve_key = format!("model#{}", self.modeled_n);
-            self.chart_first = self.curve_key.clone();
+        if self.model_from_result() {
             self.start_run();
             self.play(now, dur, false);
             self.sweep_chart(dur * 1000.0);
         } else {
             self.start_run();
             self.play(now, dur, true);
+        }
+    }
+
+    /// The fastening time of the result just shown. Read from the result row itself: the "time"
+    /// state value reaches the window only after the result event, so it is one screw behind.
+    fn result_ftime(&self) -> f64 {
+        self.last.as_ref().and_then(|r| parse_float(&r.ftime))
+            .or_else(|| parse_float(&self.metric("time").0))
+            .filter(|s| *s > 0.0)
+            .unwrap_or(0.5)
+    }
+
+    /// Replace the trace with one modelled from the last result (no curve came with it). A
+    /// result with no torque clears the trace, so the previous screw's curve and peak go.
+    fn model_from_result(&mut self) -> bool {
+        let final_tq = self.last.as_ref().and_then(|r| parse_float(&r.torque)).unwrap_or(0.0);
+        self.modeled_n += 1;
+        self.curve_key = format!("model#{}", self.modeled_n);
+        self.chart_first = self.curve_key.clone();
+        if final_tq > 0.0 {
+            self.curve = modeled_curve(self.result_ftime(), final_tq);
+            self.modeled = true;
+            true
+        } else {
+            self.curve.clear();
+            self.modeled = false;
+            false
         }
     }
 

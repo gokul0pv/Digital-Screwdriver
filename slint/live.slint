@@ -425,7 +425,7 @@ export component PartPanel inherits Box {
                                 submit-timer.running = false;
                             } else {
                                 // a scanner finishes in milliseconds; a person typing a short code gets more time
-                                submit-timer.interval = self.text.character-count < Store.barcode-length ? 1800ms : 150ms;
+                                submit-timer.interval = self.text.character-count < max(Store.barcode-length, 4) ? 1800ms : 150ms;
                                 submit-timer.running = false;
                                 submit-timer.running = true;
                             }
@@ -445,10 +445,13 @@ export component PartPanel inherits Box {
         submit-timer := Timer {
             running: false;
             interval: 150ms;
-            triggered => { root.submit(); }
+            // no Enter: fewer than 4 characters is a stray key press, never a barcode
+            triggered => {
+                if scan.text.character-count >= 4 { root.submit(); } else { self.running = false; scan.text = ""; }
+            }
         }
         // the scan's note beside Reset part: stops the open part and takes back its XML
-        // (Engineer; the sign-in comes first when needed)
+        // (anyone may press it; only the usual question is asked)
         HorizontalLayout {
             padding-top: 0.45 * Theme.rem;
             spacing: 0.6 * Theme.rem;
