@@ -5,6 +5,7 @@ import { Store, FieldData, SeqRow } from "store.slint";
 import { Icons } from "icons.slint";
 import { Icon, Button, Card, Note, PageTitle, Caption, Segmented, SegOption, TextBox, Field, SectionTitle, ScrollBar } from "widgets.slint";
 import { FieldGrid } from "forms.slint";
+import { TcgFace } from "tcg.slint";
 
 component SeqTable inherits VerticalLayout {
     in property <[SeqRow]> rows;
@@ -170,6 +171,9 @@ component FormSection inherits VerticalLayout {
 
 export component ControllerPage inherits Rectangle {
     in-out property <string> section: "device";
+    // the KL-TCG front stays on the left for every tab when there is room for it
+    property <bool> twin: fl.width >= 60 * Theme.rem;
+    property <length> twin-w: clamp(fl.width * 0.27, 17 * Theme.rem, 23 * Theme.rem);
     fl := Flickable {
         interactive: false;
         content-height: col.preferred-height;
@@ -177,12 +181,25 @@ export component ControllerPage inherits Rectangle {
             width: fl.width;
             padding-top: Theme.pad;
             padding-bottom: 1.4 * Theme.pad;
-            padding-left: max(clamp(0.02 * Theme.win-width, 0.75 * Theme.rem, 1.75 * Theme.rem), (fl.width - 72 * Theme.rem) / 2);
+            padding-left: max(clamp(0.02 * Theme.win-width, 0.75 * Theme.rem, 1.75 * Theme.rem), (fl.width - (root.twin ? 96 : 72) * Theme.rem) / 2);
             padding-right: self.padding-left;
+            spacing: Theme.gap;
+          HorizontalLayout {
+            spacing: 1.4 * Theme.gap;
+            if root.twin: VerticalLayout {
+                alignment: start;
+                TcgFace {
+                    width: root.twin-w;
+                    height: root.twin-w * 520 / 390;
+                }
+            }
+          VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: start;
             spacing: Theme.gap;
             PageTitle {
                 title: "Controller";
-                sub: "Read, edit and write the controller's parameters. Every write is checked before it is sent and asks for confirmation.";
+                sub: root.twin ? "The KL-TCG as it is now, and its parameters: read, edit, write (each write is checked and confirmed). Click a key on the controller to see how it is used there." : "Read, edit and write the controller's parameters. Every write is checked before it is sent and asks for confirmation.";
             }
             HorizontalLayout {
                 alignment: start;
@@ -280,6 +297,8 @@ export component ControllerPage inherits Rectangle {
                 index: Store.job-index;
                 main: Store.job-main;
             }
+          }
+          }
         }
     }
     ScrollBar {

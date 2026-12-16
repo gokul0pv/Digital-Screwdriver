@@ -56,6 +56,10 @@ A control-room layout:
   with the LO–HI window and target, and the result log.
 - **Tabs along the bottom:** Live, Results, Torque, Controller, Link, Frames and Settings
   (Alt+1…7; Esc returns to Live).
+- **Controller screen:** the KL-TCG front as it is now beside the parameter tabs: red TORQUE
+  digits, the OK / NG / OKALL and Start / Rev / Dis lamps and the 4-line LCM status page, drawn
+  from what the controller sends. Clicking a key (or the lamps, TORQUE, LCM) shows how it is used
+  on the controller, from its manual.
 
 The layout fits any window from phone width to 4K; 1366×768 and 1024×600 fit without scrolling.
 Settings › Appearance has the theme, an Animations switch for very slow PCs, the display size,
@@ -87,6 +91,9 @@ without admin.
 
 Slint is used under its Royalty-free Desktop License 2.0, which asks for an attribution: the
 Settings screen shows "interface made with Slint". Keep it there.
+
+The TORQUE digits use DSEG7 Classic by keshikan under the SIL Open Font License 1.1
+(`assets/DSEG-LICENSE.txt`).
 
 ## Layout
 

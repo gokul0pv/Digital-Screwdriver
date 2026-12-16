@@ -157,6 +157,24 @@ export global Store {
     in property <bool> scan-bad;
     // the controller's I/O state from its heartbeat, and the latest changes (newest first)
     in property <string> io-state;
+    // Controller page: the KL-TCG front as it is now (TORQUE display, six lamps, 4-line LCM)
+    in property <string> tcg-seg: "!!!!";
+    in property <bool> tcg-ok;
+    in property <bool> tcg-ng;
+    in property <bool> tcg-okall;
+    in property <bool> tcg-start;
+    in property <bool> tcg-rev;
+    in property <bool> tcg-dis;
+    in property <string> tcg-l1;
+    in property <string> tcg-l2;
+    in property <string> tcg-l3;
+    in property <string> tcg-l4;
+    // a key clicked on the picture: how that is done on the controller (its manual)
+    in property <string> tcg-key;
+    in property <string> tcg-guide-title;
+    in property <string> tcg-guide-steps;
+    in property <string> tcg-guide-tip;
+    callback tcg-show-key(string);
     in property <string> io-tone;
     in property <[string]> io-events;
     in property <int> barcode-length;

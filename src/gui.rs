@@ -100,6 +100,50 @@ fn verdict_of(status: &str) -> &'static str {
     }
 }
 
+/// A torque for the 4-digit TORQUE display (DSEG7 font): "!" is an unlit digit, "." takes no width.
+fn tcg_seg(v: f64) -> String {
+    let t = if v.abs() < 100.0 { format!("{:.2}", v) } else if v.abs() < 1000.0 { format!("{:.1}", v) } else { format!("{:.0}", v) };
+    let cells = t.chars().filter(|c| *c != '.').count();
+    format!("{}{}", "!".repeat(4usize.saturating_sub(cells)), t)
+}
+
+/// The KL-TCG manual's steps for a key (or the lamps / LCM) clicked on the Controller page picture.
+fn tcg_guide(k: &str) -> (&'static str, &'static str, &'static str) {
+    match k {
+        "ESC" => ("ESC: the setting menus",
+            "1. On the status page, hold ESC about 3 s until it beeps.\n2. Type the password, press ENTER.\n3. Pick Control setting, Program setting, Screw setting or File management.\n4. ESC goes back to the status page.",
+            "The same settings are read and written here in the tabs. While the SET menu is open the controller sends heartbeats about 10 s apart; leaving it makes this app read the running step again."),
+        "UP" => ("UP",
+            "On the status page: press and let go to view the tool setting.\nIn the menus: move up.",
+            "Nothing is sent to this PC."),
+        "DOWN" => ("DOWN",
+            "On the status page: hold about 3 s (beep) to go to the last job sequence.\nIn the menus: move down.",
+            "A sequence change shows here as a new Job / JS on the LCM."),
+        "LEFT" => ("LEFT",
+            "On the status page: hold about 3 s (beep) to go back to the first job sequence. This also starts the screw count again.\nIn the menus: move left.",
+            "This app follows that restart: the open part counts from screw 1 again."),
+        "RIGHT" => ("RIGHT",
+            "On the status page: hold about 3 s (beep) to go to the next job sequence.\nIn the menus: move right.",
+            ""),
+        "ENTER" => ("ENTER",
+            "In the menus: select and confirm.\nAfter OKALL Stop (C3 on the LCM) or an NG Stop lock (NS): press ENTER to free the screwdriver.",
+            "OKALL Stop and NG Stop are in Program > OK ALL Stop / NG Stop."),
+        "LAMPS-L" => ("OK, NG, OKALL",
+            "OK: the last tightening was inside its limits.\nNG: outside them (NGQ torque, NGC turns).\nOKALL: every screw of the batch is done.",
+            "Here they follow the last result the controller sent."),
+        "LAMPS-R" => ("Start, Rev, Dis",
+            "Start: the screwdriver is running.\nRev: a reverse (removing a screw).\nDis: the screwdriver is disabled (DISABLE input, a lock after NG/OKALL Stop, or after each screw on some stations).",
+            "Here Start lights while a curve comes in, Dis when the heartbeat says the tool is disabled."),
+        "TORQUE" => ("TORQUE display",
+            "The torque of the last tightening, in the controller's unit.",
+            "The same value is the Last torque tile on Live."),
+        "LCM" => ("Status page (LCM)",
+            "Job and JS: job and job sequence. Time: tightening time.\nTP: tightening program. TR: screws in the sequence. Thread: turns.\nLine 3: step name, last torque / set torque and unit.\nStatus: OK, NGQ, NGC, OKALL.",
+            "Rebuilt here from what the controller sends; the real LCM can differ in spacing."),
+        _ => ("", "", ""),
+    }
+}
+
 fn verdict_text(status: &str) -> String {
     if status.eq_ignore_ascii_case("OKALL") { "OK ALL".into() } else { status.to_string() }
 }
@@ -1892,6 +1936,42 @@ impl Gui {
             .map(|r| format!("#{} · {}", r.no, r.time.rsplit(' ').next().unwrap_or("")))
             .unwrap_or_default()));
 
+        // Controller page: the KL-TCG front as the controller shows it now
+        let online = status == "online";
+        let up = verdict.to_uppercase();
+        let seg = if self.running { self.run_torque } else { parse_float(&torque.0) };
+        store.set_tcg_seg(ss(&match seg { Some(v) if online => tcg_seg(v), _ => "!!!!".to_string() }));
+        store.set_tcg_ok(online && !self.running && up.starts_with("OK"));
+        store.set_tcg_okall(online && !self.running && up.contains("OKALL"));
+        store.set_tcg_ng(online && !self.running && up.starts_with("NG"));
+        store.set_tcg_start(online && self.running);
+        store.set_tcg_rev(online && !self.running && up.starts_with("REV"));
+        store.set_tcg_dis(online && self.st("device/Tool Enabled", "") == "Disabled");
+        if online {
+            let num = |v: &str| v.trim().trim_start_matches('0').to_string();
+            let or0 = |v: String, z: &str| if v.is_empty() || v == "—" { z.to_string() } else { v };
+            let screw = self.metric("screw").0;
+            let total = screw.split('/').nth(1).map(|t| t.trim().to_string()).unwrap_or_default();
+            let short = match unit.to_ascii_lowercase().replace(['.', ' '], "").as_str() {
+                "kgfcm" => "kgc",
+                "kgfm" => "kgm",
+                "nm" => "Nm",
+                "lbfin" => "lbi",
+                _ => "",
+            };
+            store.set_tcg_l1(ss(&format!("Job:{:>2} JS:{:>2} Time:{:>6}", or0(num(job), "0"), or0(num(seq), "0"),
+                                        or0(self.metric("time").0, "0.000"))));
+            store.set_tcg_l2(ss(&format!("TP :{:>2} TR:{:>2} Thread:{:>5}", or0(num(&self.st("program", "")), "0"),
+                                        or0(num(&total), "0"), or0(self.metric("thread").0, "0.0"))));
+            store.set_tcg_l3(ss(&format!("******{:>7} /{:>6}{}", seg.map(|v| format!("{:.2}", v)).unwrap_or_else(|| "0.00".into()), parse_float(&setp.0).map(|v| format!("{:.2}", v)).unwrap_or_else(|| "0.00".into()), short)));
+            store.set_tcg_l4(ss(&format!("Status: {}", if self.running { "RUN".to_string() } else { up.clone() })));
+        } else {
+            store.set_tcg_l1(ss("Controller not connected"));
+            store.set_tcg_l2(ss(""));
+            store.set_tcg_l3(ss(""));
+            store.set_tcg_l4(ss("Status: --"));
+        }
+
         // live: part
         store.set_barcode(ss(&self.st("barcode", "")));
         let note = self.st("scan_note", "Scan a barcode to start a part.");
@@ -2168,6 +2248,19 @@ fn wire(ui: &AppWindow) {
         }
     }));
     store.on_sign_out(|| with_gui(|g| g.send(json!({"action": "sign_out"}))));
+    store.on_tcg_show_key(|k| with_gui(move |g| {
+        let Some(ui) = g.ui.upgrade() else { return };
+        let store = ui.global::<Store>();
+        if k.is_empty() || store.get_tcg_key() == k {
+            store.set_tcg_key(SharedString::new());
+            return;
+        }
+        let (title, steps, tip) = tcg_guide(k.as_str());
+        store.set_tcg_key(k.clone());
+        store.set_tcg_guide_title(title.into());
+        store.set_tcg_guide_steps(steps.into());
+        store.set_tcg_guide_tip(tip.into());
+    }));
     store.on_scan(|code| with_gui(move |g| {
         let code = code.trim().to_string();
         if !code.is_empty() {
