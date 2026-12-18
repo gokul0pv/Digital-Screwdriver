@@ -15,7 +15,7 @@ component SeqTable inherits VerticalLayout {
         spacing: 0.5 * Theme.rem;
         Text { width: 3 * Theme.rem; text: "Seq"; color: Theme.subtle; font-size: 0.82 * Theme.rem; font-weight: 700; }
         Text { horizontal-stretch: 1; text: "Program"; color: Theme.subtle; font-size: 0.82 * Theme.rem; font-weight: 700; }
-        Text { horizontal-stretch: 1; text: "Repeat"; color: Theme.subtle; font-size: 0.82 * Theme.rem; font-weight: 700; }
+        Text { horizontal-stretch: 1; text: "Screw count"; color: Theme.subtle; font-size: 0.82 * Theme.rem; font-weight: 700; }
     }
     for s[i] in root.rows: Rectangle {
         property <bool> used: s.program != "0";
@@ -291,7 +291,7 @@ export component ControllerPage inherits Rectangle {
             }
             if root.section == "job": FormSection {
                 form: "job";
-                about: "Read the job to load all 50 program and repeat pairs, then write both halves.";
+                about: "Read the job to load all 50 program and screw count pairs, then write both halves.";
                 note: Store.job-note;
                 tone: Store.job-note-tone;
                 index: Store.job-index;

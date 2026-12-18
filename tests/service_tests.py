@@ -155,6 +155,106 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.controller.jobs[1]["tp"][25], 1)
         self.assertEqual(self.controller.jobs[1]["tr"][25], 4)
 
+    def op_load(self, screws):
+        self.send("read", form="torque", values={})
+        self.until(lambda e: self.state.get("torque/Screws") == screws
+                   and "Loaded from the controller" in self.state.get("torque/note", ""))
+
+    def op_write(self, **changes):
+        values = self.form("torque")
+        values.update(changes)
+        before = len(self.controller.received)
+        self.send("write", form="torque", values=values)
+        return before
+
+    def blocked(self, words):
+        notice = self.until(lambda e: e["event"] == "notice" and e["level"] == "error", allow_error=True)
+        self.assertIn(words, notice.get("text", "") + notice.get("detail", "") + json.dumps(notice))
+
+    def heartbeat(self, jobseq, total):
+        self.until(lambda e: self.state.get("jobseq") == jobseq, timeout=8)
+        self.assertEqual(self.controller.screw_total, total)
+
+    def test_screw_count_operator_engineer_and_back(self):
+        """Operator Torque setup and the engineer's Job sequence change the same screw count."""
+        self.start(self.lan())
+        self.online()
+        self.heartbeat("01 / 01", 3)
+
+        # A. operator: Load shows the running sequence's count, Write changes it on the controller
+        self.sign_in("operator", "1234")
+        self.until(lambda e: bool(self.state.get("setpoint")))
+        self.op_load("3")
+        self.assertIn("Job 1  ·  Sequence 1", self.state.get("torque/target", ""))
+        self.op_write(Screws="5")
+        self.confirm()
+        self.wait_for_write("ANS121")
+        self.wait_for_write("ANS123")
+        self.wait_for_write("ANS123")
+        self.assertEqual(self.controller.jobs[1]["tr"][0], 5)
+        self.assertEqual(self.controller.jobs[1]["tp"][0], 1, "program kept")
+        self.assertEqual(self.controller.screw_total, 5)
+        self.heartbeat("01 / 01", 5)
+        self.assertEqual(self.state.get("torque/Screws"), "5")
+
+        # unchanged count: the step is written, the job is not
+        before = self.op_write()
+        self.confirm()
+        self.wait_for_write("ANS121")
+        self.until(lambda e: "Loaded from the controller" in self.state.get("torque/note", ""))
+        time.sleep(2.5)
+        self.assertFalse([f for f in self.controller.received[before:] if f.startswith("{CMD123")])
+
+        # B. engineer sees the operator's count in Job sequence, then changes it
+        self.sign_in("engineer", "admin")
+        # the operator's Load already read this job: wait for this read's own two halves
+        replies = []
+        self.send("read", form="job", values={"Job number": "1"})
+        self.until(lambda e: e["event"] == "frames" and replies.extend(
+            l for l in e["lines"] if "RX {ANS124," in l and l.split(",")[9:10] == ["3"]) is None
+            and len(replies) >= 2)
+        time.sleep(0.3)
+        self.assertEqual(self.state["job/Seq 01 · Repeat"], "5")
+        values = self.form("job")
+        values["Seq 01 · Repeat"] = "7"
+        values.update({"Seq 02 · Program": "1", "Seq 02 · Repeat": "4"})
+        self.send("write", form="job", values=values)
+        self.confirm()
+        self.wait_for_write("ANS123")
+        self.wait_for_write("ANS123")
+        self.heartbeat("01 / 01", 7)
+
+        # cross: the operator's Load shows the engineer's count
+        self.sign_in("operator", "1234")
+        self.op_load("7")
+
+        # the controller moves to sequence 2: Load shows and Write changes sequence 2 only
+        self.controller.seq = 2
+        self.controller.follow_job()
+        self.heartbeat("01 / 02", 4)
+        self.op_load("4")
+        self.assertIn("Sequence 2", self.state.get("torque/target", ""))
+        self.op_write(Screws="6")
+        self.confirm()
+        self.wait_for_write("ANS123")
+        self.wait_for_write("ANS123")
+        self.assertEqual(self.controller.jobs[1]["tr"][:2], [7, 6])
+        self.heartbeat("01 / 02", 6)
+
+        # refused: out of range, and a sequence that moved on after Load
+        for bad in ("0", "100"):
+            before = self.op_write(Screws=bad)
+            self.blocked("Screw count")
+        self.op_load("6")
+        self.controller.seq = 1
+        self.controller.follow_job()
+        self.heartbeat("01 / 01", 7)
+        before = self.op_write(Screws="9")
+        self.blocked("another sequence")
+        time.sleep(1.5)
+        self.assertFalse([f for f in self.controller.received[before:] if f.startswith(("{CMD121", "{CMD123"))])
+        self.assertEqual(self.controller.jobs[1]["tr"][:2], [7, 6])
+
     def test_serial_to_lan_switch_persists_and_reconnects(self):
         serial = dict(self.lan(), conn_mode="Serial (RS-232)",
                       conn_port=f"socket://127.0.0.1:{self.port}")

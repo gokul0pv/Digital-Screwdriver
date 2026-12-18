@@ -65,7 +65,9 @@ enum Timer {
 enum Action {
     Frame { frame: String, source: &'static str },
     JobWrite { first: Vec<String>, second: Vec<String> },
-    OpWrite { prog: i64, step: i64, new_unit: bool, settings: Vec<String>, payload: Vec<String>, tc: bool },
+    /// `job`: (job, sequence, first half, second half) when the screw count changed
+    OpWrite { prog: i64, step: i64, new_unit: bool, settings: Vec<String>, payload: Vec<String>, tc: bool,
+              job: Option<(i64, i64, Vec<String>, Vec<String>)> },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -236,6 +238,12 @@ pub struct Studio {
     setpoint: Option<Setpoint>,
     read_job: Option<i64>,
     job_loaded: BTreeSet<u8>,
+    /// Torque setup's screw count: the running (job, sequence) whose job read is awaited
+    op_job_wait: Option<(i64, i64)>,
+    /// the running (job, sequence) and its screw count as read from the controller
+    op_job: Option<(i64, i64, String)>,
+    /// Load came before the controller named its running sequence: read the count when it does
+    op_screws_due: bool,
     ts: ParamForm,
     tp: ParamForm,
 }
@@ -339,6 +347,9 @@ impl Studio {
             setpoint: None,
             read_job: None,
             job_loaded: BTreeSet::new(),
+            op_job_wait: None,
+            op_job: None,
+            op_screws_due: false,
             ts: ParamForm { key: "step", title: "Tightening step", map: TS_MAP, template: TS_TEMPLATE,
                             rtype: "1", wcmd: "CMD121", readback: None, read_safe: (1, 13), requested_index: None },
             tp: ParamForm { key: "program", title: "Program", map: TP_MAP, template: TP_TEMPLATE,
@@ -404,7 +415,7 @@ impl Studio {
     fn build_forms(&mut self) {
         let units: Vec<&str> = SETTING_UNITS.iter().map(|(_, u)| *u).collect();
         self.add_field("torque", "Unit", WIRE_UNIT, &units);
-        for name in ["Set Torque", "HI Torque", "LO Torque", "RPM"] {
+        for name in ["Set Torque", "HI Torque", "LO Torque", "RPM", "Screws"] {
             self.add_field("torque", name, "", &[]);
         }
         for name in DEVICE_FIELDS {
@@ -474,6 +485,9 @@ impl Studio {
         self.ts.readback = None;
         self.tp.readback = None;
         self.job_loaded.clear();
+        self.op_job_wait = None;
+        self.op_job = None;
+        self.op_screws_due = false;
         for key in ["setpoint", "unit", "program", "device_id", "jobseq", "tool_limits", "torque/target",
                     "torque/note", "controller/note", "step/note", "program/note", "job/note", "step/unit_note"] {
             self.set(key, "");
@@ -829,6 +843,7 @@ impl Studio {
         self.set("device_id", g(p, DEVID));
         self.set("jobseq", &format!("{} / {}", g(p, JOB), g(p, SEQ)));
         self.seq_just_moved = self.seq_moved(g(p, JOB), g(p, SEQ), g(p, r100::SCREW), false);
+        self.jobseq_seen(g(p, JOB), g(p, SEQ));
         self.watch_signals(g(p, TOOLEN) == "1", g(p, TOOLSTOP), g(p, r100::SCREW), g(p, OPMODE));
         if self.restart_check.map(|t| Instant::now() >= t).unwrap_or(false) {
             self.restart_check = None;
@@ -1056,6 +1071,7 @@ impl Studio {
             _ if self.part_count.is_some() => self.show_part_count(),
             _ => self.set("screw", &screw),
         }
+        self.jobseq_seen(g(p, JOB), g(p, SEQ));
 
         self.dev("Torque Unit", &unit);
         let setting = data100_to_setting(g(p, TQUNIT));
@@ -1396,6 +1412,13 @@ impl Studio {
         if self.job_loaded.len() == 2 {
             let job = self.read_job.unwrap_or(0);
             self.set("job/note", &format!("Loaded job {} · all 50 sequences.", job));
+            if let Some((wait_job, seq)) = self.op_job_wait.filter(|(j, _)| *j == job) {
+                let count = self.get(&format!("job/Seq {:02} · Repeat", seq));
+                self.set("torque/Screws", &count);
+                self.op_job = Some((wait_job, seq, count));
+                self.op_job_wait = None;
+                self.set("torque/target", &self.op_target());
+            }
         }
     }
 
@@ -1584,7 +1607,101 @@ impl Studio {
         self.sp_wait = Some(("2", prog));
         self.send_later(300, "sp_prog", "CMD124", vec!["1".into(), "2".into(), prog.to_string(), "1".into()],
                         true, "query");
+        self.op_load_screws();
         self.set("torque/note", "Loading from the controller…");
+    }
+
+    /// The heartbeat or a result named the running job and sequence.
+    fn jobseq_seen(&mut self, job: &str, seq: &str) {
+        if job.trim().is_empty() && seq.trim().is_empty() {
+            return;
+        }
+        self.last_jobseq = Some((job.trim().to_string(), seq.trim().to_string()));
+        if self.op_screws_due && self.running_jobseq().is_some() {
+            self.op_load_screws();
+        }
+    }
+
+    /// The running job and sequence from the controller's heartbeat or last result.
+    fn running_jobseq(&self) -> Option<(i64, i64)> {
+        let (job, seq) = self.last_jobseq.as_ref()?;
+        let job = job.trim().parse::<i64>().ok().filter(|j| (1..=50).contains(j))?;
+        let seq = seq.trim().parse::<i64>().ok().filter(|s| (1..=JS_SEQ_COUNT as i64).contains(s))?;
+        Some((job, seq))
+    }
+
+    /// Torque setup's screw count is the running sequence's count in the job: read that job.
+    fn op_load_screws(&mut self) {
+        self.op_job = None;
+        self.set("torque/Screws", "");
+        let Some((job, seq)) = self.running_jobseq() else {
+            self.op_job_wait = None;
+            // read as soon as the heartbeat or a result names the running sequence
+            self.op_screws_due = true;
+            self.cons("Screw count: read once the controller reports its job and sequence");
+            return;
+        };
+        self.op_screws_due = false;
+        self.op_job_wait = Some((job, seq));
+        self.read_job = Some(job);
+        self.job_loaded.clear();
+        self.set("job/Job number", &job.to_string());
+        self.send_later(900, "op_job_read", "CMD124", vec!["1".into(), "3".into(), job.to_string(), "1".into()],
+                        true, "query");
+    }
+
+    fn op_target(&self) -> String {
+        let step = match &self.setpoint {
+            Some(sp) if self.op_loaded => format!("Program {}  ·  Step {}", sp.prog, sp.step),
+            _ => String::new(),
+        };
+        let seq = match &self.op_job {
+            Some((job, seq, _)) => format!("Job {}  ·  Sequence {}", job, seq),
+            None => String::new(),
+        };
+        let both: Vec<String> = [step, seq].into_iter().filter(|s| !s.is_empty()).collect();
+        both.join("  ·  ")
+    }
+
+    /// The job write for a changed screw count, checked: None when the count is unchanged.
+    fn op_screws_write(&mut self, problems: &mut Vec<String>, lines: &mut Vec<String>)
+                       -> Option<(i64, i64, Vec<String>, Vec<String>)> {
+        let raw = self.get("torque/Screws").trim().to_string();
+        let Some((job, seq, was)) = self.op_job.clone() else {
+            if !raw.is_empty() {
+                problems.push("• Screw count: the running job sequence is not read yet. Press Load again.".into());
+            }
+            return None;
+        };
+        if raw.is_empty() {
+            // written before the job read came back, or cleared: leave the count as it is
+            self.set("torque/Screws", &was);
+            return None;
+        }
+        let count = fmt_int(&raw);
+        self.set("torque/Screws", &count);
+        if let Some(err) = validate_field(&count, Kind::Int, Some(1.0), Some(99.0)) {
+            problems.push(format!("• Screw count: {}", err));
+            return None;
+        }
+        if count == fmt_int(&was) {
+            return None;
+        }
+        if self.running_jobseq() != Some((job, seq)) {
+            problems.push("• Screw count: the controller moved to another sequence. Press Load again.".into());
+            return None;
+        }
+        // the job as read, with only this sequence's count changed; the Job form stays as read
+        let key = format!("job/Seq {:02} · Repeat", seq);
+        let job_key = "job/Job number";
+        let (old, old_job) = (self.get(&key), self.get(job_key));
+        self.set(&key, &count);
+        self.set(job_key, &job.to_string());
+        let (first, second) = self.js_payloads();
+        self.set(&key, &old);
+        self.set(job_key, &old_job);
+        lines.push(format!("Screw count  {} → {}  (job {}, sequence {})", was, count, job, seq));
+        Some((job, seq, first, second))
     }
 
     fn op_fill(&mut self) {
@@ -1600,9 +1717,9 @@ impl Studio {
         self.set("torque/HI Torque", &wire_to_display(&sp.hi, &unit));
         self.set("torque/LO Torque", &wire_to_display(&sp.lo, &unit));
         self.set("torque/RPM", &fmt_int(&sp.rpm));
-        self.set("torque/target", &format!("Program {}  ·  Step {}  (the step running now)", sp.prog, sp.step));
-        self.set("torque/note", "Loaded from the controller. Change what you need, then Write.");
         self.op_loaded = true;
+        self.set("torque/target", &self.op_target());
+        self.set("torque/note", "Loaded from the controller. Change what you need, then Write.");
     }
 
     fn op_check(&mut self) -> (Vec<String>, HashMap<&'static str, f64>, String) {
@@ -1670,7 +1787,9 @@ impl Studio {
             self.set("torque/note", "Press Load first, so the controller settings are kept.");
             return;
         }
-        let (problems, wire, rpm) = self.op_check();
+        let (mut problems, wire, rpm) = self.op_check();
+        let mut screw_lines = Vec::new();
+        let job = self.op_screws_write(&mut problems, &mut screw_lines);
         if !problems.is_empty() {
             self.write_error("Write blocked", &problems.join("\n"));
             return;
@@ -1695,12 +1814,13 @@ impl Studio {
         if new_unit {
             lines.push(format!("Torque unit  {} → {}", self.ctrl_unit.unwrap_or("?"), unit));
         }
+        lines.extend(screw_lines);
         let mut settings: Vec<String> = (0..16).map(|i| {
             let v = self.get(&format!("controller/{}", slot_label(i)));
             fmt_int(if v.is_empty() { "0" } else { &v })
         }).collect();
         settings[2] = setting_code(&unit).unwrap_or("2").into();
-        let action = Action::OpWrite { prog: sp.prog, step: sp.step, new_unit, settings, payload, tc };
+        let action = Action::OpWrite { prog: sp.prog, step: sp.step, new_unit, settings, payload, tc, job };
         self.confirm_write("Write to controller", &format!("Program {}, step {}:\n\n{}", sp.prog, sp.step,
                                                            lines.join("\n")), action);
     }
@@ -1728,10 +1848,16 @@ impl Studio {
                     self.send_later(1000, "job_write", "CMD123", second, true, "write");
                 }
             }
-            Action::OpWrite { prog, step, new_unit, settings, payload, tc } => {
+            Action::OpWrite { prog, step, new_unit, settings, payload, tc, job } => {
                 if (self.active_prog, self.active_step) != (Some(prog), Some(step)) {
                     self.write_error("Write blocked", "The running step changed. Load it again before writing.");
                     return;
+                }
+                if let Some((j, s, _, _)) = &job {
+                    if self.running_jobseq() != Some((*j, *s)) {
+                        self.write_error("Write blocked", "The running sequence changed. Load it again before writing.");
+                        return;
+                    }
                 }
                 let ok = if new_unit {
                     let mut fields = pc_stamp();
@@ -1749,6 +1875,16 @@ impl Studio {
                 if ok {
                     self.app_wrote_step = true;
                     self.set("torque/note", "Write sent. Waiting for controller read-back.");
+                    if let Some((j, s, first, second)) = job {
+                        // after the step (and the unit) are in: both job halves, one second apart
+                        let at = if new_unit { 1400 } else { 1000 };
+                        self.send_later(at, "op_job", "CMD123", first, true, "write");
+                        self.send_later(at + 1000, "job_write", "CMD123", second, true, "write");
+                        let count = self.get("torque/Screws");
+                        self.set(&format!("job/Seq {:02} · Repeat", s), &count);
+                        self.op_job = Some((j, s, count.clone()));
+                        self.cons(&format!("Screw count {} sent for job {}, sequence {}", count, j, s));
+                    }
                 }
             }
         }
@@ -1927,7 +2063,8 @@ impl Studio {
                 let v = self.get(&format!("job/Seq {:02} · {}", i + 1, name));
                 let v = if v.is_empty() { "0".to_string() } else { v };
                 if let Some(err) = validate_field(&v, Kind::Int, Some(0.0), Some(99.0)) {
-                    problems.push(format!("\u{2022} Seq {} {}: {}", i + 1, name.to_lowercase(), err));
+                    let shown = if name == "Repeat" { "screw count" } else { "program" };
+                    problems.push(format!("\u{2022} Seq {} {}: {}", i + 1, shown, err));
                 }
             }
         }
@@ -2559,7 +2696,7 @@ impl Studio {
     fn controller_action(&mut self, form: &str, action: &str, values: &Value) -> Result<(), String> {
         self.require(if form == "torque" { "operator" } else { "engineer" })?;
         self.require_connected()?;
-        if action == "write" && (self.jobs.contains_key("op_step") || self.jobs.contains_key("job_write")) {
+        if action == "write" && ["op_step", "op_job", "job_write"].iter().any(|k| self.jobs.contains_key(k)) {
             return Err("The previous write is still in progress.".into());
         }
         match form {
@@ -2578,7 +2715,7 @@ impl Studio {
                 }
                 self.set("torque/Unit", &unit);
                 self.op_shown_unit = unit;
-                let labels = strings(&["Set Torque", "HI Torque", "LO Torque", "RPM"]);
+                let labels = strings(&["Set Torque", "HI Torque", "LO Torque", "RPM", "Screws"]);
                 self.set_values("torque", &labels, values);
                 self.op_write();
             }
@@ -3782,5 +3919,112 @@ mod tests {
         assert_eq!(second[2], "1");
         assert_eq!(second[3], "1");
         assert_eq!(first[JS_RETRACT_DIR], "0");
+    }
+
+    /// ANS124 sel 3 half as the controller sends it: job, count, then (seq, program, screw
+    /// count) triplets, then tool SN, device SN, retract dir/force/rpm
+    fn job_half(job: &str, start: &str, counts: &[(usize, &str)]) -> Vec<String> {
+        let mut p = strings(&["3", job, "02"]);
+        let base: usize = if start == "26" { 26 } else { 1 };
+        for k in 0..JS_HALF {
+            let n = base + k;
+            let count = counts.iter().find(|(s, _)| *s == n).map(|(_, c)| *c).unwrap_or("0");
+            p.extend([n.to_string(), if count == "0" { "0" } else { "1" }.to_string(), count.to_string()]);
+        }
+        p.extend(strings(&["T01VE00170", "t20230302u0", "0", "5", "500", "1"]));
+        p
+    }
+
+    fn screws_loaded(app: &mut Studio) {
+        app.on_rx(&req100_seq("01", "02", "03/03"), "REQ100", false);
+        app.op_load_screws();
+        assert_eq!(app.op_job_wait, Some((1, 2)));
+        app.apply_readback(job_half("1", "1", &[(1, "5"), (2, "3")]));
+        assert_eq!(app.get("torque/Screws"), "", "one half is not the whole job");
+        app.apply_readback(job_half("1", "26", &[]));
+    }
+
+    /// Torque setup: the screw count is the running sequence's count in its job
+    #[test]
+    fn torque_setup_loads_the_running_screw_count() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        screws_loaded(&mut app);
+        assert_eq!(app.get("torque/Screws"), "3");
+        assert_eq!(app.op_job, Some((1, 2, "3".to_string())));
+        assert!(app.get("torque/target").contains("Job 1  ·  Sequence 2"));
+    }
+
+    /// Load before the controller named its sequence: the count is read once a result names it
+    #[test]
+    fn torque_setup_screw_count_waits_for_the_running_sequence() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        app.op_load_screws();
+        assert_eq!(app.op_job_wait, None);
+        assert!(app.op_screws_due);
+        let mut f = vendor_fields("0000080001", "OK___", "02/03", "");
+        for (i, v) in f.iter_mut() {
+            if *i == d100::JOB { *v = "01".into(); }
+            if *i == d100::SEQ { *v = "02".into(); }
+        }
+        app.on_rx(&frame(&f), "DATA100", false);
+        assert_eq!(app.op_job_wait, Some((1, 2)));
+        assert!(!app.op_screws_due);
+    }
+
+    #[test]
+    fn torque_setup_writes_only_the_running_sequence_count() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        screws_loaded(&mut app);
+        let (mut problems, mut lines) = (Vec::new(), Vec::new());
+        // unchanged: no job write
+        assert!(app.op_screws_write(&mut problems, &mut lines).is_none());
+        assert!(problems.is_empty() && lines.is_empty());
+        app.set("torque/Screws", "8");
+        let (job, seq, first, second) = app.op_screws_write(&mut problems, &mut lines).unwrap();
+        assert!(problems.is_empty(), "{:?}", problems);
+        assert_eq!((job, seq), (1, 2));
+        assert_eq!(&first[..3], &strings(&["1", "1", "0"])[..]);
+        assert_eq!((first[3].as_str(), first[4].as_str()), ("1", "5"), "seq 1 kept");
+        assert_eq!((first[5].as_str(), first[6].as_str()), ("1", "8"), "seq 2 changed");
+        assert_eq!(second[2], "1");
+        assert!(lines[0].contains("3 → 8"));
+        // the Job form keeps what the controller has until the write is sent
+        assert_eq!(app.get("job/Seq 02 · Repeat"), "3");
+    }
+
+    #[test]
+    fn torque_setup_screw_count_rules() {
+        let t = temp();
+        let (mut app, _) = studio(&t.0);
+        for bad in ["0", "100", "x"] {
+            screws_loaded(&mut app);
+            app.set("torque/Screws", bad);
+            let (mut problems, mut lines) = (Vec::new(), Vec::new());
+            assert!(app.op_screws_write(&mut problems, &mut lines).is_none());
+            assert!(problems[0].contains("Screw count"), "{}: {:?}", bad, problems);
+        }
+        // empty (Write before the job read came back): unchanged, no job write
+        screws_loaded(&mut app);
+        app.set("torque/Screws", "");
+        let (mut problems, mut lines) = (Vec::new(), Vec::new());
+        assert!(app.op_screws_write(&mut problems, &mut lines).is_none() && problems.is_empty());
+        assert_eq!(app.get("torque/Screws"), "3");
+        // the controller moved on: Load again
+        screws_loaded(&mut app);
+        app.set("torque/Screws", "4");
+        app.on_rx(&req100_seq("01", "03", "02/02"), "REQ100", false);
+        let (mut problems, mut lines) = (Vec::new(), Vec::new());
+        assert!(app.op_screws_write(&mut problems, &mut lines).is_none());
+        assert!(problems[0].contains("another sequence"));
+        // not read: a typed count is refused, an empty one is left alone
+        let (mut app, _) = studio(&t.0);
+        let (mut problems, mut lines) = (Vec::new(), Vec::new());
+        assert!(app.op_screws_write(&mut problems, &mut lines).is_none() && problems.is_empty());
+        app.set("torque/Screws", "4");
+        assert!(app.op_screws_write(&mut problems, &mut lines).is_none());
+        assert!(problems[0].contains("Press Load"));
     }
 }

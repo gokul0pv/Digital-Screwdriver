@@ -755,9 +755,14 @@ impl Gui {
                             "Set Torque" => "Set torque".to_string(),
                             "HI Torque" => "HI torque".to_string(),
                             "LO Torque" => "LO torque".to_string(),
+                            "Screws" => "Screw count".to_string(),
                             other => other.to_string(),
                         };
-                        let suffix = if label == "RPM" { "rpm".to_string() } else { String::new() };
+                        let suffix = match label.as_str() {
+                            "RPM" => "rpm".to_string(),
+                            "Screws" => "screws".to_string(),
+                            _ => String::new(),
+                        };
                         ("torque", title, suffix)
                     }
                     "controller" if label.starts_with("Slot ") => ("controller_slots", label.clone(), String::new()),

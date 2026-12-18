@@ -192,6 +192,8 @@ class Controller:
                 job["tp"][25 * half + i] = int(p[3 + 2 * i])
                 job["tr"][25 * half + i] = int(p[4 + 2 * i])
             job["dir"], job["power"], job["rpm"] = p[53], p[54], p[55]
+            if n == self.job:
+                self.follow_job()
             self.send(fr("ANS123", 1))
         elif hdr == "CMD103":
             keys = ["id", "unit", "gate", "op", "okall", "batch", "output",
@@ -202,6 +204,7 @@ class Controller:
             self.send(fr("ANS103", 1))
         elif hdr == "CMD104":
             self.job, self.seq = int(p[1]), int(p[2])
+            self.follow_job()
         elif hdr == "CMD151":
             a = p[1:4]
             if a[0] == "1":
@@ -213,6 +216,13 @@ class Controller:
             elif a[1] == "1":
                 self.error = ""
             self.send(self.req100())
+
+    def follow_job(self):
+        """The running sequence's screw count (its repeat in the job) is the heartbeat's total;
+        a new count starts from the first screw."""
+        job = self.jobs.get(self.job)
+        if job and 1 <= self.seq <= 50 and int(job["tr"][self.seq - 1]) > 0:
+            self.screw_total = self.screw_left = int(job["tr"][self.seq - 1])
 
     def read_block(self, sel, n):
         if sel == 1:
@@ -347,6 +357,7 @@ def main():
     c.fixed = a.fixed
     c.samples = max(1, a.samples)
     c.screw_total = c.screw_left = max(1, a.screws)
+    c.jobs[1]["tr"][0] = c.screw_total  # job 1, sequence 1 runs: its count is the screw count
     c.telnet = a.telnet
     c.serve(a.port)
 

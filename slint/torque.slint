@@ -19,7 +19,7 @@ export component TorquePage inherits Rectangle {
             spacing: Theme.gap;
             PageTitle {
                 title: "Torque setup";
-                sub: "Change the set torque, limits and speed of the step the controller is running now.";
+                sub: "Change the set torque, limits, speed and screw count of the step and sequence the controller is running now.";
             }
             Card {
                 background: Theme.cyan-tint;
@@ -42,7 +42,7 @@ export component TorquePage inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         horizontal-stretch: 1;
-                        Caption { text: "Running step"; }
+                        Caption { text: "Running now"; }
                         Text {
                             text: Store.torque-target == "" ? "Not loaded yet" : Store.torque-target;
                             color: Theme.ink;
