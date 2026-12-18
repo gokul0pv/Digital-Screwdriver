@@ -57,6 +57,10 @@ class Controller:
         self.job, self.seq, self.program = 1, 1, 1
         self.tool_sn, self.dev_sn = "T01VE00170", "t20230302u0"
         self.pending = None            # DATA100 waiting for CMD100
+        # the real controller answers one query at a time: a read that arrives while it is still
+        # sending a two-frame job reply is dropped (line log 2026-12-18 11:26:26)
+        self.busy_until = 0.0
+        self.dropped: list[str] = []
         self.settings = dict(barcode=1, batch=0, id=1, unit=2, gate=0, op=0,
                              startsig=0, okall=0, output=2, buzzer=0, lang=0,
                              autoz=0, led=1, start=0)
@@ -161,6 +165,9 @@ class Controller:
         f = line.strip().split(",")
         hdr = f[0].lstrip("{")
         p = f[9:]   # payload after TS/CHK/KEY
+        if hdr in ("CMD108", "CMD116", "CMD124") and time.time() < self.busy_until:
+            self.dropped.append(line.strip())
+            return
         if hdr == "CMD100":
             self.pending = None
         elif hdr == "CMD116":
@@ -217,6 +224,14 @@ class Controller:
                 self.error = ""
             self.send(self.req100())
 
+    def move_to(self, seq):
+        """Go on to another sequence of the running job. The total is set before the sequence, so
+        no heartbeat names the new sequence with the old sequence's total."""
+        job = self.jobs.get(self.job)
+        if job and 1 <= seq <= 50 and int(job["tr"][seq - 1]) > 0:
+            self.screw_total = self.screw_left = int(job["tr"][seq - 1])
+        self.seq = seq
+
     def follow_job(self):
         """The running sequence's screw count (its repeat in the job) is the heartbeat's total;
         a new count starts from the first screw."""
@@ -236,13 +251,17 @@ class Controller:
             count = sum(1 for x in j["tp"] if int(x))
             # real layout: count, then (sequence no, program, repeat) triplets,
             # then tool SN, device SN, reverse dir/power/rpm
+            halves = []
             for half in (0, 1):
                 trip = []
                 for i in range(25 * half, 25 * half + 25):
                     trip += [i + 1, j["tp"][i], j["tr"][i]]
-                self.send(fr("ANS124", 3, n, f"{count:02d}", *trip, self.tool_sn,
-                             self.dev_sn, j["dir"], j["power"], j["rpm"], 1))
-                time.sleep(0.2)
+                halves.append(fr("ANS124", 3, n, f"{count:02d}", *trip, self.tool_sn,
+                                 self.dev_sn, j["dir"], j["power"], j["rpm"], 1))
+            # the real controller sends the second half ~0.45 s after the first
+            self.busy_until = time.time() + 0.5
+            self.send(halves[0])
+            threading.Timer(0.45, self.send, args=(halves[1],)).start()
         elif sel == 4:
             self.send(fr("ANS124", 4, *self.formula))
 

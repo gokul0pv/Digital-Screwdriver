@@ -171,6 +171,10 @@ class ServiceTest(unittest.TestCase):
         notice = self.until(lambda e: e["event"] == "notice" and e["level"] == "error", allow_error=True)
         self.assertIn(words, notice.get("text", "") + notice.get("detail", "") + json.dumps(notice))
 
+    def screws_written(self, new):
+        self.until(lambda e: e["event"] == "notice" and e.get("title") == "Screw count"
+                   and e.get("level") == "success" and f"→ {new} " in e.get("text", ""), timeout=15)
+
     def heartbeat(self, jobseq, total):
         self.until(lambda e: self.state.get("jobseq") == jobseq, timeout=8)
         self.assertEqual(self.controller.screw_total, total)
@@ -184,17 +188,22 @@ class ServiceTest(unittest.TestCase):
         # A. operator: Load shows the running sequence's count, Write changes it on the controller
         self.sign_in("operator", "1234")
         self.until(lambda e: bool(self.state.get("setpoint")))
+        before_load = len(self.controller.received)
         self.op_load("3")
         self.assertIn("Job 1  ·  Sequence 1", self.state.get("torque/target", ""))
+        time.sleep(1.5)
+        # Load takes the count from the heartbeat: no job read next to the step read
+        self.assertFalse([f for f in self.controller.received[before_load:]
+                          if f.startswith("{CMD124") and f.split(",")[10:11] == ["3"]])
         self.op_write(Screws="5")
         self.confirm()
         self.wait_for_write("ANS121")
         self.wait_for_write("ANS123")
         self.wait_for_write("ANS123")
+        self.screws_written(5)
         self.assertEqual(self.controller.jobs[1]["tr"][0], 5)
         self.assertEqual(self.controller.jobs[1]["tp"][0], 1, "program kept")
         self.assertEqual(self.controller.screw_total, 5)
-        self.heartbeat("01 / 01", 5)
         self.assertEqual(self.state.get("torque/Screws"), "5")
 
         # unchanged count: the step is written, the job is not
@@ -229,8 +238,7 @@ class ServiceTest(unittest.TestCase):
         self.op_load("7")
 
         # the controller moves to sequence 2: Load shows and Write changes sequence 2 only
-        self.controller.seq = 2
-        self.controller.follow_job()
+        self.controller.move_to(2)
         self.heartbeat("01 / 02", 4)
         self.op_load("4")
         self.assertIn("Sequence 2", self.state.get("torque/target", ""))
@@ -238,6 +246,7 @@ class ServiceTest(unittest.TestCase):
         self.confirm()
         self.wait_for_write("ANS123")
         self.wait_for_write("ANS123")
+        self.screws_written(6)
         self.assertEqual(self.controller.jobs[1]["tr"][:2], [7, 6])
         self.heartbeat("01 / 02", 6)
 
@@ -246,14 +255,15 @@ class ServiceTest(unittest.TestCase):
             before = self.op_write(Screws=bad)
             self.blocked("Screw count")
         self.op_load("6")
-        self.controller.seq = 1
-        self.controller.follow_job()
+        self.controller.move_to(1)
         self.heartbeat("01 / 01", 7)
         before = self.op_write(Screws="9")
         self.blocked("another sequence")
         time.sleep(1.5)
         self.assertFalse([f for f in self.controller.received[before:] if f.startswith(("{CMD121", "{CMD123"))])
         self.assertEqual(self.controller.jobs[1]["tr"][:2], [7, 6])
+        # every query was answered: none arrived while the controller was still sending
+        self.assertEqual(self.controller.dropped, [])
 
     def test_serial_to_lan_switch_persists_and_reconnects(self):
         serial = dict(self.lan(), conn_mode="Serial (RS-232)",
@@ -288,6 +298,36 @@ class ServiceTest(unittest.TestCase):
         self.until(lambda e: self.state.get("barcode") == code)
         self.controller.script = list(script)
         self.controller.tool_enabled = 1
+
+    def test_new_scan_after_a_complete_part_restarts_the_live_count(self):
+        """A barcode scanned after the part's XML is complete starts the live screw count again
+        on the controller (step written back as read) and in the app. The screws per sequence
+        (the job's count) are not touched."""
+        self.controller.tool_enabled = 0
+        self.start(dict(self.lan(), barcode_required=True, scan_reset_screws=True, csv_autosave=False))
+        self.online()
+        self.until(lambda e: bool(self.state.get("setpoint")))
+        self.scan_then_run("FIC00000101", [False, False, False])
+        rows = []
+        self.until(lambda e: e["event"] == "result" and rows.append(e["row"]) is None and len(rows) == 3,
+                   timeout=30)
+        self.until(lambda e: self.state.get("barcode") == "", timeout=10)   # part A's XML is complete
+        xml = Path(self.temp.name) / "XMLFiles" / "FIC00000101.xml"
+        self.assertEqual(xml.read_text(encoding="ascii").count("<LogEntry>"), 3)
+        # the controller's live count did not come back to the start (e.g. a screw driven off-part)
+        self.controller.tool_enabled = 0
+        self.controller.screw_left = 1
+        tr_before = list(self.controller.jobs[1]["tr"])
+        before = len(self.controller.received)
+        self.send("scan", code="FIC00000102")
+        self.until(lambda e: self.state.get("barcode") == "FIC00000102")
+        self.until(lambda e: self.controller.screw_left == self.controller.screw_total, timeout=8)
+        sent = self.controller.received[before:]
+        self.assertTrue([f for f in sent if f.startswith("{CMD121")], "step written back on the scan")
+        self.assertFalse([f for f in sent if f.startswith("{CMD123")], "screws per sequence untouched")
+        self.assertEqual(self.controller.jobs[1]["tr"], tr_before)
+        self.assertEqual(self.controller.screw_total, 3)
+        self.assertTrue(self.state.get("screw", "").startswith("3 / 3"), self.state.get("screw"))
 
     def test_hide_ng_keeps_ng_out_of_saved_files(self):
         """Settings > XML > Hide NG: NG results stay on screen and in the counters, but the
