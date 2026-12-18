@@ -1,0 +1,191 @@
+// The KL-TCG controller's front, as it is now: the picture is the controller's static front
+// (copied from the real unit: black bezel, grey face, yellow lamp pills, blue LCM, yellow-ring
+// keypad); the TORQUE digits, the six lamps and the four LCM lines are drawn live on top.
+// A click on a key, the lamps or the LCM shows how that is used on the controller (its manual).
+
+import "../assets/DSEG7Classic-Bold.ttf";
+import { Theme } from "theme.slint";
+import { Store } from "store.slint";
+
+component Led inherits Rectangle {
+    in property <float> k;
+    in property <length> rx;
+    in property <length> ry;
+    in property <bool> on;
+    in property <color> tint;
+    x: root.rx * root.k;
+    y: root.ry * root.k;
+    width: 8px * root.k;
+    height: self.width;
+    border-radius: self.width / 2;
+    background: root.on ? @radial-gradient(circle, root.tint.brighter(0.9) 0%, root.tint 70%) : transparent;
+    drop-shadow-blur: root.on ? 9px * root.k : 0px;
+    drop-shadow-color: root.tint;
+}
+
+// a click area on the picture (design rectangle in the 390 x 520 drawing)
+component Spot inherits Rectangle {
+    in property <string> id;
+    in property <float> k;
+    in property <length> rx;
+    in property <length> ry;
+    in property <length> rw;
+    in property <length> rh;
+    in property <bool> round: true;
+    property <bool> picked: Store.tcg-key == root.id;
+    x: (root.rx - 3px) * root.k;
+    y: (root.ry - 3px) * root.k;
+    width: (root.rw + 6px) * root.k;
+    height: (root.rh + 6px) * root.k;
+    Rectangle {
+        border-radius: root.round ? self.width / 2 : 8px * root.k;
+        border-width: root.picked ? max(2px, 3px * root.k) : max(1.5px, 2px * root.k);
+        border-color: root.picked ? Theme.focus : ta.has-hover ? #ffffffb0 : transparent;
+        background: root.picked ? Theme.focus.with-alpha(0.12) : transparent;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            Store.tcg-show-key(root.id);
+        }
+    }
+}
+
+component LcmLine inherits Text {
+    in property <float> k;
+    font-family: "Courier New";
+    font-weight: 700;
+    font-size: 13.5px * root.k;
+    color: #eef3ff;
+    overflow: clip;
+}
+
+export component TcgFace inherits Rectangle {
+    property <float> k: self.width / 390px;
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: @image-url("../assets/tcg_face.png");
+        image-fit: fill;
+    }
+    // TORQUE: the red 4-digit display (x 132.1, y 82.8, 125.8 x 53.1)
+    Rectangle {
+        x: 132.1px * root.k;
+        y: 82.8px * root.k;
+        width: 125.8px * root.k;
+        height: 53.1px * root.k;
+        Text {
+            width: parent.width - 8px * root.k;
+            height: parent.height;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            text: "8.8.8.8.";
+            font-family: "DSEG7 Classic";
+            font-weight: 700;
+            font-size: 33px * root.k;
+            color: #ff342018;
+        }
+        Text {
+            width: parent.width - 8px * root.k;
+            height: parent.height;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            text: Store.tcg-seg;
+            font-family: "DSEG7 Classic";
+            font-weight: 700;
+            font-size: 33px * root.k;
+            color: #ff3420;
+        }
+    }
+    Led { k: root.k; rx: 108.7px; ry: 83.5px; tint: #28d443; on: Store.tcg-ok; }
+    Led { k: root.k; rx: 108.7px; ry: 112.6px; tint: #ff2b2b; on: Store.tcg-ng; }
+    Led { k: root.k; rx: 108.7px; ry: 141.8px; tint: #28d443; on: Store.tcg-okall; }
+    Led { k: root.k; rx: 273.3px; ry: 83.5px; tint: #28d443; on: Store.tcg-start; }
+    Led { k: root.k; rx: 273.3px; ry: 112.6px; tint: #28d443; on: Store.tcg-rev; }
+    Led { k: root.k; rx: 273.3px; ry: 141.8px; tint: #ff2b2b; on: Store.tcg-dis; }
+    // the 16 x 4 LCM, its status page (x 48.5, y 217.1, 293 x 95.3; text inside the yellow frame)
+    VerticalLayout {
+        x: 58px * root.k;
+        y: 224px * root.k;
+        width: 276px * root.k;
+        height: 82px * root.k;
+        alignment: space-around;
+        LcmLine { k: root.k; text: Store.tcg-l1; }
+        LcmLine { k: root.k; text: Store.tcg-l2; }
+        LcmLine { k: root.k; text: Store.tcg-l3; }
+        LcmLine { k: root.k; text: Store.tcg-l4; }
+    }
+    Spot { k: root.k; id: "LAMPS-L"; rx: 47.2px; ry: 81.1px; rw: 75.5px; rh: 71.2px; round: false; }
+    Spot { k: root.k; id: "TORQUE"; rx: 132.1px; ry: 82.8px; rw: 125.8px; rh: 66px; round: false; }
+    Spot { k: root.k; id: "LAMPS-R"; rx: 267.3px; ry: 81.1px; rw: 75.5px; rh: 71.2px; round: false; }
+    Spot { k: root.k; id: "LCM"; rx: 48.5px; ry: 217.1px; rw: 293px; rh: 95.3px; round: false; }
+    Spot { k: root.k; id: "UP"; rx: 174.6px; ry: 343.3px; rw: 40.7px; rh: 40.7px; }
+    Spot { k: root.k; id: "ESC"; rx: 75.5px; ry: 381px; rw: 40.7px; rh: 40.7px; }
+    Spot { k: root.k; id: "LEFT"; rx: 127.1px; ry: 381px; rw: 40.7px; rh: 40.7px; }
+    Spot { k: root.k; id: "RIGHT"; rx: 222.1px; ry: 381px; rw: 40.7px; rh: 40.7px; }
+    Spot { k: root.k; id: "ENTER"; rx: 273.7px; ry: 381px; rw: 40.7px; rh: 40.7px; }
+    Spot { k: root.k; id: "DOWN"; rx: 174.6px; ry: 418.7px; rw: 40.7px; rh: 40.7px; }
+
+    // how it is done on the controller: over the top half, so the keypad stays clickable
+    if Store.tcg-key != "": Rectangle {
+        x: parent.width * 0.04;
+        y: parent.height * 0.03;
+        width: parent.width * 0.92;
+        height: min(guide.preferred-height, parent.height * 0.6);
+        clip: true;
+        background: Theme.surface;
+        border-radius: Theme.r-lg;
+        border-width: 1px;
+        border-color: Theme.line;
+        drop-shadow-blur: 18px;
+        drop-shadow-color: #00000080;
+        drop-shadow-offset-y: 6px;
+        TouchArea { }
+        guide := VerticalLayout {
+            padding: 0.85 * Theme.rem;
+            padding-top: 0.65 * Theme.rem;
+            spacing: 0.4 * Theme.rem;
+            HorizontalLayout {
+                spacing: 0.5 * Theme.rem;
+                Text {
+                    horizontal-stretch: 1;
+                    text: Store.tcg-guide-title;
+                    font-size: 1.0 * Theme.rem;
+                    font-weight: 700;
+                    color: Theme.ink;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+                Rectangle {
+                    width: 1.7 * Theme.rem;
+                    height: 1.7 * Theme.rem;
+                    border-radius: self.width / 2;
+                    background: close.has-hover ? Theme.inner : transparent;
+                    Text {
+                        text: "×";
+                        font-size: 1.2 * Theme.rem;
+                        color: Theme.faint;
+                    }
+                    close := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            Store.tcg-show-key("");
+                        }
+                    }
+                }
+            }
+            Text {
+                text: Store.tcg-guide-steps;
+                wrap: word-wrap;
+                font-size: 0.86 * Theme.rem;
+                color: Theme.subtle;
+            }
+            Text {
+                text: Store.tcg-guide-tip;
+                wrap: word-wrap;
+                font-size: 0.8 * Theme.rem;
+                color: Theme.faint;
+            }
+        }
+    }
+}

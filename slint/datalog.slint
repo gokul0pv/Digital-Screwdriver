@@ -1,0 +1,375 @@
+// Results: every tightening of this session, virtualised for 50 000 rows.
+
+import { Theme } from "theme.slint";
+import { Store, RowData } from "store.slint";
+import { Icons } from "icons.slint";
+import { Icon, Button, Toggle, Pill, PageTitle } from "widgets.slint";
+import { ListView } from "std-widgets.slint";
+
+// column widths in rem; the barcode column takes what is left
+global Cols {
+    out property <[float]> w: [4, 11.5, 6.5, 6.5, 4.8, 6, 5.5, 5, 0, 3.6, 3.6, 3.8, 8.5];
+    out property <[string]> head: ["#", "Time", "Status", "Torque", "Unit", "Time s", "Thread", "Screw", "Barcode", "Job", "Seq", "Prog", "Device count"];
+}
+
+component Cell inherits Text {
+    in property <int> column;
+    in property <float> fit: 1;
+    min-width: (column == 8 ? 9 : Cols.w[column]) * Theme.rem * fit;
+    max-width: column == 8 ? 1000 * Theme.rem : Cols.w[column] * Theme.rem * fit;
+    horizontal-stretch: column == 8 ? 1 : 0;
+    color: Theme.ink;
+    font-size: 0.93 * Theme.rem;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+component LogLine inherits Rectangle {
+    in property <RowData> item;
+    in property <float> fit: 1;
+    in property <bool> selected;
+    callback picked();
+    background: selected ? Theme.accent.mix(Theme.surface, 0.16) : ta.has-hover ? Theme.inner
+        : item.kind == "fail" ? Theme.red-tint.with-alpha(0.35) : transparent;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(); }
+    }
+    if root.selected: Rectangle {
+        x: 0;
+        width: 0.25 * Theme.rem;
+        background: Theme.accent;
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.line-soft;
+    }
+    HorizontalLayout {
+        padding-left: Theme.rem;
+        padding-right: Theme.rem;
+        spacing: 0.6 * Theme.rem;
+        Cell { fit: root.fit; column: 0; text: root.item.no; }
+        Cell { fit: root.fit; column: 1; text: root.item.time; }
+        Rectangle {
+            width: Cols.w[2] * Theme.rem * root.fit;
+            Pill {
+                x: 0;
+                text: root.item.verdict;
+                kind: root.item.kind;
+            }
+        }
+        Cell { fit: root.fit; column: 3; text: root.item.torque; }
+        Cell { fit: root.fit; column: 4; text: root.item.unit; }
+        Cell { fit: root.fit; column: 5; text: root.item.ftime; }
+        Cell { fit: root.fit; column: 6; text: root.item.thread; }
+        Cell { fit: root.fit; column: 7; text: root.item.screw; }
+        Cell { fit: root.fit; column: 8; text: root.item.barcode == "" ? "—" : root.item.barcode; }
+        Cell { fit: root.fit; column: 9; text: root.item.job; }
+        Cell { fit: root.fit; column: 10; text: root.item.seq; }
+        Cell { fit: root.fit; column: 11; text: root.item.prog; }
+        Cell { fit: root.fit; column: 12; text: root.item.count; }
+    }
+}
+
+component Stat inherits Rectangle {
+    in property <string> strong;
+    in property <string> text;
+    in property <string> icon;
+    in property <color> strong-color: Theme.ink;
+    height: row.preferred-height + 0.6 * Theme.rem;
+    width: row.preferred-width + 1.6 * Theme.rem;
+    border-radius: self.height / 2;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.line;
+    row := HorizontalLayout {
+        spacing: 0.35 * Theme.rem;
+        x: 0.8 * Theme.rem;
+        width: self.preferred-width;
+        height: parent.height;
+        if root.icon != "": Icon {
+            path: root.icon;
+            size: Theme.rem;
+            color: Theme.subtle;
+        }
+        if root.strong != "": Text {
+            vertical-alignment: center;
+            text: root.strong;
+            color: root.strong-color;
+            font-size: 0.9 * Theme.rem;
+            font-weight: 700;
+        }
+        Text {
+            vertical-alignment: center;
+            text: root.text;
+            color: Theme.subtle;
+            font-size: 0.9 * Theme.rem;
+        }
+    }
+}
+
+component Chips inherits Rectangle {
+    in-out property <bool> fail-only;
+    callback changed-to(bool);
+    height: row.preferred-height + 0.4 * Theme.rem;
+    width: row.preferred-width + 0.4 * Theme.rem;
+    border-radius: self.height / 2;
+    background: Theme.inner;
+    border-width: 1px;
+    border-color: Theme.line;
+    row := HorizontalLayout {
+        x: 0.2 * Theme.rem;
+        y: 0.2 * Theme.rem;
+        width: self.preferred-width;
+        height: self.preferred-height;
+        spacing: 0.2 * Theme.rem;
+        for c[i] in ["All", "NG only"]: Rectangle {
+            property <bool> on: (i == 1) == root.fail-only;
+            width: t.preferred-width + 1.6 * Theme.rem;
+            height: t.preferred-height + 0.6 * Theme.rem;
+            border-radius: self.height / 2;
+            background: on ? Theme.surface : transparent;
+            animate background { duration: Theme.t-fast; }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.fail-only = i == 1;
+                    root.changed-to(i == 1);
+                }
+            }
+            t := Text {
+                text: c;
+                color: parent.on ? Theme.ink : Theme.subtle;
+                font-size: Theme.rem;
+                font-weight: 560;
+            }
+        }
+    }
+}
+
+component DetailFact inherits HorizontalLayout {
+    in property <string> name;
+    in property <string> value;
+    spacing: 0.3 * Theme.rem;
+    Text { text: root.name; color: Theme.subtle; font-weight: 600; font-size: 0.92 * Theme.rem; }
+    Text { text: root.value; color: Theme.ink; font-size: 0.92 * Theme.rem; overflow: elide; horizontal-stretch: 1; }
+}
+
+export component DataLogPage inherits Rectangle {
+    property <int> selected: -1;
+    // columns shrink together (text is trimmed) when the window is narrower than the table:
+    // 78.3 rem of columns, 12 gaps of 0.6 rem, 2 rem of padding, 2.6 rem of page margins
+    property <float> fit: min(1, max(0.45, (root.width - 2 * clamp(0.02 * Theme.win-width, 0.75 * Theme.rem, 1.75 * Theme.rem) - 9.2 * Theme.rem - 1.5 * Theme.rem) / (78.3 * Theme.rem)));
+    property <RowData> sel: Store.rows[selected];
+    in-out property <bool> follow: true;
+    property <length> row-h: 2.55 * Theme.rem;
+    property <int> count: Store.rows.length;
+    changed count => {
+        if selected >= count { selected = -1; }
+        if follow { root.to-bottom(); }
+    }
+    init => { root.to-bottom(); }
+    function to-bottom() {
+        list.content-y = min(0px, list.height - count * row-h);
+    }
+    function show(i: int) {
+        if i * row-h < -list.content-y {
+            list.content-y = -i * row-h;
+        } else if (i + 1) * row-h > -list.content-y + list.height {
+            list.content-y = list.height - (i + 1) * row-h;
+        }
+    }
+
+    VerticalLayout {
+        padding-left: clamp(0.02 * Theme.win-width, 0.75 * Theme.rem, 1.75 * Theme.rem);
+        padding-right: self.padding-left;
+        padding-top: Theme.pad;
+        padding-bottom: 1.4 * Theme.pad;
+        spacing: 0.75 * Theme.rem;
+        HorizontalLayout {
+            spacing: Theme.gap;
+            PageTitle {
+                horizontal-stretch: 1;
+                title: "Data log";
+                sub: "Tightening results of this session. Auto-saved files are kept on disk.";
+            }
+            HorizontalLayout {
+                spacing: 0.55 * Theme.rem;
+                alignment: end;
+                horizontal-stretch: 0;
+                Button { y: parent.height - self.height; variant: "accent"; icon: Icons.export-csv; text: "Export CSV"; clicked => { Store.export("csv"); } }
+                Button { y: parent.height - self.height; icon: Icons.export-xml; text: "Export XML"; clicked => { Store.export("xml"); } }
+                Button { y: parent.height - self.height; variant: "danger"; icon: Icons.clear; text: "Clear view"; clicked => { Store.ask-action = "clear"; } }
+            }
+        }
+        HorizontalLayout {
+            spacing: 0.5 * Theme.rem;
+            Stat {
+                y: (parent.height - self.height) / 2;
+                strong: Store.fail-only ? Store.rows-shown + " / " + Store.log-count : Store.log-count;
+                text: "results";
+            }
+            Stat {
+                y: (parent.height - self.height) / 2;
+                strong: Store.fails;
+                strong-color: Theme.red;
+                text: "NG";
+            }
+            Stat {
+                y: (parent.height - self.height) / 2;
+                icon: Icons.barcode;
+                text: Store.barcode == "" ? "No active part" : Store.barcode;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Chips {
+                y: (parent.height - self.height) / 2;
+                fail-only: Store.fail-only;
+                changed-to(v) => {
+                    root.selected = -1;
+                    Store.set-filter(v);
+                }
+            }
+            Toggle {
+                text: "Follow new";
+                checked <=> root.follow;
+                toggled(on) => { if on { root.to-bottom(); } }
+            }
+            Toggle {
+                text: "Auto-save CSV";
+                checked: Store.autosave;
+                toggled(on) => { Store.set-autosave(on); }
+            }
+        }
+        // the table
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 12 * Theme.rem;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: Theme.r-xl;
+            clip: true;
+            VerticalLayout {
+                Rectangle {
+                    height: 2.6 * Theme.rem;
+                    background: Theme.inner;
+                    Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Theme.line;
+                    }
+                    HorizontalLayout {
+                        padding-left: Theme.rem;
+                        padding-right: Theme.rem;
+                        spacing: 0.6 * Theme.rem;
+                        for h[i] in Cols.head: Text {
+                            min-width: (i == 8 ? 9 : Cols.w[i]) * Theme.rem * root.fit;
+                            max-width: i == 8 ? 1000 * Theme.rem : Cols.w[i] * Theme.rem * root.fit;
+                            horizontal-stretch: i == 8 ? 1 : 0;
+                            text: h.to-uppercase();
+                            color: Theme.subtle;
+                            font-size: 0.82 * Theme.rem;
+                            font-weight: 700;
+                            letter-spacing: 0.03 * 0.82 * Theme.rem;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    keys := FocusScope {
+                        key-pressed(e) => {
+                            if Store.rows.length == 0 { return reject; }
+                            if e.text == Key.DownArrow {
+                                root.selected = min(Store.rows.length - 1, root.selected + 1);
+                                root.show(root.selected);
+                                return accept;
+                            }
+                            if e.text == Key.UpArrow {
+                                root.selected = max(0, root.selected - 1);
+                                root.show(root.selected);
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+                    list := ListView {
+                        for r[i] in Store.rows: LogLine {
+                            height: root.row-h;
+                            fit: root.fit;
+                            item: r;
+                            selected: i == root.selected;
+                            picked => {
+                                root.selected = root.selected == i ? -1 : i;
+                                keys.focus();
+                            }
+                        }
+                    }
+                    if Store.rows.length == 0: VerticalLayout {
+                        alignment: start;
+                        padding-top: 3.5 * Theme.rem;
+                        spacing: 0.6 * Theme.rem;
+                        Icon {
+                            x: (parent.width - self.width) / 2;
+                            path: Icons.data-log;
+                            size: 2.4 * Theme.rem;
+                            color: Theme.faint;
+                        }
+                        Text {
+                            horizontal-alignment: center;
+                            text: Store.fail-only ? "No NG results." : "Results appear here as tightenings finish.";
+                            color: Theme.faint;
+                            font-size: Theme.rem;
+                        }
+                    }
+                }
+            }
+        }
+        if root.selected >= 0: Rectangle {
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: Theme.r-xl;
+            HorizontalLayout {
+                padding: Theme.pad;
+                spacing: 0.9 * Theme.rem;
+                Pill {
+                    y: 0;
+                    text: root.sel.verdict;
+                    kind: root.sel.kind;
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 0.35 * Theme.rem;
+                    HorizontalLayout {
+                        spacing: Theme.rem;
+                        DetailFact { name: "Result"; value: "#" + root.sel.no + " · " + root.sel.time; }
+                        DetailFact { name: "Torque"; value: root.sel.torque + " " + root.sel.unit; }
+                        DetailFact { name: "Time"; value: root.sel.ftime + " s"; }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.rem;
+                        DetailFact { name: "Thread"; value: root.sel.thread + " turns"; }
+                        DetailFact { name: "Screws"; value: root.sel.screw + " " + root.sel.incdec; }
+                        DetailFact { name: "Job / Seq / Program"; value: root.sel.job + " / " + root.sel.seq + " / " + root.sel.prog; }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.rem;
+                        DetailFact { name: "Device count"; value: root.sel.count; }
+                        DetailFact { name: "Tool"; value: root.sel.tool == "" ? "—" : root.sel.tool; }
+                        DetailFact { name: "Barcode"; value: root.sel.barcode == "" ? "—" : root.sel.barcode; }
+                    }
+                }
+                Button {
+                    y: 0;
+                    variant: "quiet";
+                    size: "sm";
+                    icon: Icons.close;
+                    clicked => { root.selected = -1; }
+                }
+            }
+        }
+    }
+}

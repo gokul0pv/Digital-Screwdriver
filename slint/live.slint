@@ -1,0 +1,761 @@
+// Live: last result with the screwdriver, the part being built, the result log and the trace.
+
+import { Theme } from "theme.slint";
+import { Store, RowData } from "store.slint";
+import { Icons } from "icons.slint";
+import { Icon, ScrollBar, Button } from "widgets.slint";
+import { Driver } from "driver.slint";
+import { TorqueChart } from "chart.slint";
+
+component Box inherits Rectangle {
+    in property <string> title;
+    in property <string> aside;
+    in property <int> delay;
+    // each card has its own colour: the strip on top and the title
+    in property <color> hue: Theme.blue;
+    // a new result lights the border for a moment (a transition, not a loop: cheap on an i3)
+    in property <bool> flash;
+    in property <color> flash-color: hue;
+    background: Theme.surface;
+    border-width: flash ? 2px : 1px;
+    border-color: flash ? flash-color : Theme.line;
+    border-radius: Theme.r-xl;
+    animate background { duration: Theme.t-med; }
+    animate border-color { duration: flash ? 90ms : Theme.t-slow + 300ms; }
+    Rectangle {
+        x: Theme.r-xl;
+        y: 0;
+        width: parent.width - 2 * Theme.r-xl;
+        height: 0.2 * Theme.rem;
+        border-radius: 0.1 * Theme.rem;
+        background: root.hue;
+    }
+    VerticalLayout {
+        padding-left: 0.9 * Theme.rem;
+        padding-right: 0.9 * Theme.rem;
+        padding-top: 0.75 * Theme.rem;
+        padding-bottom: 0.75 * Theme.rem;
+        spacing: 0.6 * Theme.rem;
+        HorizontalLayout {
+            spacing: 0.5 * Theme.rem;
+            Text {
+                text: root.title;
+                color: root.hue;
+                font-size: 0.72 * Theme.rem;
+                font-weight: 700;
+                letter-spacing: 0.12 * 0.72 * Theme.rem;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            Text {
+                text: root.aside;
+                color: Theme.faint;
+                font-size: 0.72 * Theme.rem;
+                font-weight: 700;
+                letter-spacing: 0.12 * 0.72 * Theme.rem;
+            }
+        }
+        @children
+    }
+}
+
+component Fact inherits HorizontalLayout {
+    in property <string> name;
+    in property <string> value;
+    in property <color> value-color: Theme.ink;
+    in property <bool> bold;
+    in property <bool> mono;
+    spacing: Theme.rem;
+    Text {
+        text: root.name;
+        color: Theme.faint;
+        font-size: 0.9 * Theme.rem;
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.value;
+        color: root.value-color;
+        font-size: 0.9 * Theme.rem;
+        font-weight: root.bold ? 700 : 400;
+        font-family: root.mono ? Theme.mono : Theme.font;
+        horizontal-alignment: right;
+        overflow: elide;
+    }
+}
+
+// one of the six Studio tiles: a coloured tint, the icon on a solid badge, the name and the value.
+// A new result lights it in its own colour for a moment.
+component Tile inherits Rectangle {
+    in property <string> name;
+    in property <string> value;
+    in property <string> suffix;
+    in property <string> icon;
+    in property <color> tint;
+    in property <color> badge;
+    in property <bool> lit;
+    background: lit ? tint.mix(badge, 0.45) : tint;
+    border-radius: Theme.r-lg;
+    border-width: lit ? 2px : 1px;
+    border-color: lit ? badge.brighter(0.5) : tint.mix(Theme.line, 0.55);
+    animate background, border-color { duration: lit ? 90ms : Theme.t-slow + 400ms; }
+    VerticalLayout {
+        padding-left: 0.6 * Theme.rem;
+        padding-right: 0.6 * Theme.rem;
+        padding-top: 0.5 * Theme.rem;
+        padding-bottom: 0.45 * Theme.rem;
+        spacing: 0.25 * Theme.rem;
+        alignment: center;
+        HorizontalLayout {
+            spacing: 0.45 * Theme.rem;
+            Rectangle {
+                horizontal-stretch: 0;
+                width: 1.6 * Theme.rem;
+                height: self.width;
+                border-radius: Theme.r-sm;
+                background: root.badge;
+                Icon {
+                    path: root.icon;
+                    size: 1.05 * Theme.rem;
+                    color: #ffffff;
+                }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.name;
+                color: Theme.subtle;
+                font-size: 0.86 * Theme.rem;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        HorizontalLayout {
+            spacing: 0.3 * Theme.rem;
+            alignment: start;
+            Text {
+                text: root.value;
+                color: Theme.ink;
+                font-size: 1.35 * Theme.rem;
+                font-weight: 700;
+                vertical-alignment: bottom;
+                overflow: elide;
+            }
+            if root.suffix != "" && root.value != "—": VerticalLayout {
+                padding-bottom: 0.21 * (1.35 - 0.8) * Theme.rem;
+                Text {
+                    text: root.suffix;
+                    color: Theme.faint;
+                    font-size: 0.8 * Theme.rem;
+                    vertical-alignment: bottom;
+                }
+            }
+        }
+    }
+}
+
+struct TileData {
+    name: string,
+    value: string,
+    suffix: string,
+    icon: string,
+    tint: color,
+    badge: color,
+}
+
+// the six tiles in three columns (two when narrow), like KL-TCG Studio
+component Tiles inherits Rectangle {
+    in property <bool> lit;
+    // from the window, not this box: its own width depends on its height through the layout
+    property <int> cols: Theme.win-width > 560px ? 3 : 2;
+    property <int> rows: self.cols == 3 ? 2 : 3;
+    property <length> gap: 0.45 * Theme.rem;
+    property <length> tile-w: (self.width - (self.cols - 1) * self.gap) / self.cols;
+    property <length> tile-h: 4.7 * Theme.rem;
+    min-height: self.rows * self.tile-h + (self.rows - 1) * self.gap;
+    max-height: self.min-height;
+    property <[TileData]> tiles: [
+        { name: "Set torque", value: Store.set-text, suffix: Store.unit, icon: Icons.set-torque, tint: Theme.tile-cyan, badge: Theme.badge-cyan },
+        { name: "Last torque", value: Store.last-text, suffix: Store.unit, icon: Icons.last-torque, tint: Theme.tile-blue, badge: Theme.badge-blue },
+        { name: "Torque unit", value: Store.unit-text, suffix: "", icon: Icons.torque-unit, tint: Theme.tile-cyan, badge: Theme.badge-cyan },
+        { name: "Screw count", value: Store.screw-text, suffix: "", icon: Icons.screw-count, tint: Theme.tile-violet, badge: Theme.badge-violet },
+        { name: "Tightening time", value: Store.time-text, suffix: "", icon: Icons.time, tint: Theme.tile-teal, badge: Theme.badge-teal },
+        { name: "Thread", value: Store.thread-text, suffix: "", icon: Icons.thread, tint: Theme.tile-amber, badge: Theme.badge-amber },
+    ];
+    for t[i] in root.tiles: Tile {
+        x: Math.mod(i, root.cols) * (root.tile-w + root.gap);
+        y: floor(i / root.cols) * (root.tile-h + root.gap);
+        width: root.tile-w;
+        height: root.tile-h;
+        name: t.name;
+        value: t.value;
+        suffix: t.suffix;
+        icon: t.icon;
+        tint: t.tint;
+        badge: t.badge;
+        lit: root.lit;
+    }
+}
+
+export component ResultPanel inherits Box {
+    title: "LAST RESULT";
+    aside: Store.last-head;
+    hue: Theme.blue;
+    property <int> beat: Store.pulse;
+    property <bool> lit;
+    changed beat => {
+        if Theme.motion {
+            root.lit = true;
+            unlit.running = false;
+            unlit.running = true;
+        }
+    }
+    unlit := Timer {
+        running: false;
+        interval: 500ms;
+        triggered => { root.lit = false; self.running = false; }
+    }
+    flash: lit;
+    flash-color: Theme.solid(Store.kind);
+    VerticalLayout {
+    spacing: 0.7 * Theme.rem;
+    vertical-stretch: 1;
+    HorizontalLayout {
+        spacing: Theme.rem;
+        vertical-stretch: 1;
+        Driver {
+            min-width: 9 * Theme.rem;
+            min-height: 12 * Theme.rem;
+            max-height: 24 * Theme.rem;
+            vertical-stretch: 1;
+            horizontal-stretch: 0.8;
+        }
+        VerticalLayout {
+            horizontal-stretch: 1.2;
+            spacing: 0;
+            alignment: start;
+            HorizontalLayout {
+                spacing: 0.8 * Theme.rem;
+                alignment: start;
+                badge := Rectangle {
+                    property <int> pulse: Store.pulse;
+                    property <string> kind: Store.kind;
+                    y: (parent.height - self.height) / 2;
+                    width: badge-text.preferred-width + 1.8 * Theme.rem;
+                    height: badge-text.preferred-height + 0.9 * Theme.rem;
+                    border-radius: Theme.r-md;
+                    background: Theme.solid(Store.kind);
+                    opacity: Store.kind == "running" && Theme.motion ? 0.85 + 0.15 * cos(Theme.clock / 1s * 360deg) : 1;
+                    badge-text := Text {
+                        text: Store.badge;
+                        color: #ffffff;
+                        font-size: 1.5 * Theme.rem;
+                        font-weight: 800;
+                        letter-spacing: 0.06 * 1.5 * Theme.rem;
+                    }
+                }
+                // number and unit share a baseline: both sit on the bottom, the small one lifted
+                // by the difference in descent (about a fifth of the font size)
+                HorizontalLayout {
+                    property <length> big: clamp(0.03 * Theme.win-width, 1.8 * Theme.rem, 2.7 * Theme.rem);
+                    spacing: 0.35 * Theme.rem;
+                    Text {
+                        text: Store.torque-text;
+                        color: Theme.ink;
+                        font-size: parent.big;
+                        font-weight: 600;
+                        vertical-alignment: bottom;
+                    }
+                    VerticalLayout {
+                        padding-bottom: 0.21 * (parent.big - 0.95 * Theme.rem);
+                        Text {
+                            text: Store.unit;
+                            color: Theme.faint;
+                            font-size: 0.95 * Theme.rem;
+                            vertical-alignment: bottom;
+                        }
+                    }
+                }
+            }
+            // where the torque sits in the LO..HI window
+            Rectangle {
+                height: 0.9 * Theme.rem + 0.65 * Theme.rem + 0.35 * Theme.rem;
+                track := Rectangle {
+                    y: 0.9 * Theme.rem;
+                    height: 0.65 * Theme.rem;
+                    border-radius: self.height / 2;
+                    background: Theme.inner;
+                    border-width: 1px;
+                    border-color: Theme.line-soft;
+                    if Store.has-window: Rectangle {
+                        x: track.width * Store.lo-pct / 100;
+                        width: track.width * (Store.hi-pct - Store.lo-pct) / 100;
+                        border-radius: track.height / 2;
+                        background: Theme.ok.with-alpha(0.45);
+                        animate x, width { duration: Theme.t-slow; easing: ease-out; }
+                    }
+                    if Store.has-target: Rectangle {
+                        x: track.width * Store.target-pct / 100 - 1px;
+                        y: -0.3 * Theme.rem;
+                        width: 2px;
+                        height: track.height + 0.6 * Theme.rem;
+                        background: Theme.cyan;
+                    }
+                    if Store.has-mark: Rectangle {
+                        x: track.width * Store.mark-pct / 100 - self.width / 2;
+                        y: (track.height - self.height) / 2;
+                        width: 0.95 * Theme.rem;
+                        height: self.width;
+                        border-radius: self.width / 2;
+                        border-width: 3px;
+                        border-color: Theme.surface;
+                        background: Store.kind == "running" || Store.mark-live ? Theme.accent : Store.kind == "pass" ? Theme.ok : Store.kind == "fail" ? Theme.ng : Theme.ink;
+                        animate x { duration: Store.mark-live ? 0ms : Theme.t-slow; easing: ease-out-back; }
+                    }
+                }
+            }
+            HorizontalLayout {
+                Text {
+                    text: "LO " + (Store.lo-text == "" ? "—" : Store.lo-text);
+                    color: Theme.faint;
+                    font-size: 0.74 * Theme.rem;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    horizontal-alignment: center;
+                    text: "TARGET " + (Store.has-target ? Store.target-text : "—");
+                    color: Theme.faint;
+                    font-size: 0.74 * Theme.rem;
+                }
+                Text {
+                    text: "HI " + (Store.hi-text == "" ? "—" : Store.hi-text);
+                    color: Theme.faint;
+                    font-size: 0.74 * Theme.rem;
+                }
+            }
+            VerticalLayout {
+                padding-top: 0.8 * Theme.rem;
+                spacing: 0.35 * Theme.rem;
+                Fact { name: "Tool"; value: Store.tool-text; mono: true; }
+            }
+        }
+    }
+    Tiles { lit: root.lit; }
+    }
+}
+
+export component PartPanel inherits Box {
+    title: "PART";
+    hue: Theme.cyan;
+    aside: Store.screws-total > 0 ? "SCREW " + min(Store.screws-done + 1, Store.screws-total) + " / " + Store.screws-total : "";
+    // the scan box takes the keyboard whenever no dialog is open
+    property <int> focus-tick: Store.focus-tick;
+    changed focus-tick => { root.take-keyboard(); }
+    init => { root.take-keyboard(); }
+    function take-keyboard() {
+        if !Store.modal { scan.focus(); }
+    }
+    VerticalLayout {
+        spacing: 0;
+        vertical-stretch: 1;
+        Text {
+            text: Store.barcode == "" ? "—" : Store.barcode;
+            color: Theme.ink;
+            font-family: Theme.mono;
+            font-size: clamp(0.022 * Theme.win-width, 1.3 * Theme.rem, 1.9 * Theme.rem);
+            font-weight: 600;
+            overflow: elide;
+        }
+        Rectangle {
+            height: 0.55 * Theme.rem;
+        }
+        scan-box := Rectangle {
+            height: 2.3 * Theme.rem;
+            border-radius: Theme.r-md;
+            border-width: 1px;
+            border-color: scan.has-focus ? Theme.accent : Theme.line;
+            background: Theme.inner;
+            animate border-color { duration: Theme.t-fast; }
+            Rectangle {
+                x: -3px;
+                y: -3px;
+                width: parent.width + 6px;
+                height: parent.height + 6px;
+                border-radius: parent.border-radius + 3px;
+                border-width: 3px;
+                border-color: scan.has-focus ? Theme.accent.with-alpha(0.22) : transparent;
+            }
+            TouchArea {
+                mouse-cursor: text;
+                clicked => { scan.focus(); }
+            }
+            HorizontalLayout {
+                padding-left: 0.7 * Theme.rem;
+                padding-right: 0.7 * Theme.rem;
+                spacing: 0.5 * Theme.rem;
+                Icon {
+                    path: Icons.barcode;
+                    size: Theme.rem;
+                    color: scan.has-focus ? Theme.accent : Theme.faint;
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    clip: true;
+                    if scan.text == "": Text {
+                        x: 3px;
+                        width: parent.width - 3px;
+                        height: parent.height;
+                        text: "Scan barcode";
+                        color: Theme.faint;
+                        font-size: Theme.rem;
+                        vertical-alignment: center;
+                    }
+                    scan := TextInput {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        single-line: true;
+                        color: Theme.ink;
+                        font-size: Theme.rem;
+                        letter-spacing: 0.03 * Theme.rem;
+                        selection-background-color: Theme.accent.with-alpha(0.35);
+                        edited => {
+                            if self.text == "" {
+                                submit-timer.running = false;
+                            } else {
+                                // a scanner finishes in milliseconds; a person typing a short code gets more time
+                                submit-timer.interval = self.text.character-count < max(Store.barcode-length, 4) ? 1800ms : 150ms;
+                                submit-timer.running = false;
+                                submit-timer.running = true;
+                            }
+                        }
+                        accepted => { root.submit(); }
+                        key-pressed(e) => {
+                            if e.text == Key.Tab && self.text != "" {
+                                root.submit();
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+                }
+            }
+        }
+        submit-timer := Timer {
+            running: false;
+            interval: 150ms;
+            // no Enter: fewer than 4 characters is a stray key press, never a barcode
+            triggered => {
+                if scan.text.character-count >= 4 { root.submit(); } else { self.running = false; scan.text = ""; }
+            }
+        }
+        // the scan's note beside Reset part: stops the open part and takes back its XML
+        // (anyone may press it; only the usual question is asked)
+        HorizontalLayout {
+            padding-top: 0.45 * Theme.rem;
+            spacing: 0.6 * Theme.rem;
+            Text {
+                horizontal-stretch: 1;
+                text: Store.scan-note;
+                color: Store.scan-bad ? Theme.red : Theme.faint;
+                font-weight: Store.scan-bad ? 600 : 400;
+                font-size: 0.8 * Theme.rem;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Button {
+                size: "sm";
+                variant: "danger";
+                icon: Icons.trash;
+                text: "Reset part";
+                enabled: Store.barcode != "";
+                clicked => { Store.ask-reset-part(); }
+            }
+        }
+        // eight screws to a row; a longer job carries on in the next row
+        if Store.screws-total > 0: Rectangle {
+            property <int> per-row: min(8, Store.screws-total);
+            property <int> rows: ceil(Store.screws-total / 8);
+            property <length> gap: 0.3 * Theme.rem;
+            property <length> cell: max(1.1 * Theme.rem, min(1.7 * Theme.rem, (self.width - (self.per-row - 1) * self.gap) / self.per-row));
+            height: 0.7 * Theme.rem + self.rows * self.cell + (self.rows - 1) * self.gap;
+            for i in Store.screws-total: Rectangle {
+                property <bool> done: i < Store.screws-done;
+                property <bool> next: i == Store.screws-done;
+                x: mod(i, 8) * (parent.cell + parent.gap);
+                y: 0.7 * Theme.rem + floor(i / 8) * (parent.cell + parent.gap);
+                width: parent.cell;
+                height: parent.cell;
+                border-radius: Theme.r-sm;
+                // done: green; the screw being driven now: blinking yellow; the rest: plain
+                background: done ? Theme.green-tint : next ? Theme.amber-tint : Theme.inner;
+                border-width: next ? 2px : 1px;
+                border-color: done ? Theme.green.with-alpha(0.3) : next ? (Theme.motion ? Theme.amber.with-alpha(0.45 + 0.55 * cos(Theme.clock / 1.4s * 360deg)) : Theme.amber) : Theme.line-soft;
+                animate background { duration: Theme.t-med; }
+                Text {
+                    text: i + 1;
+                    color: parent.done ? Theme.green : parent.next ? Theme.amber : Theme.faint;
+                    font-size: 0.72 * Theme.rem;
+                    font-weight: 700;
+                }
+            }
+        }
+        // what the controller's inputs are doing (DISABLE, GATE sensor, CONFIRM, CLEAR)
+        if Store.io-state != "": VerticalLayout {
+            padding-top: 0.7 * Theme.rem;
+            spacing: 0.2 * Theme.rem;
+            HorizontalLayout {
+                spacing: 0.45 * Theme.rem;
+                alignment: start;
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 0.55 * Theme.rem;
+                    height: self.width;
+                    border-radius: self.width / 2;
+                    background: Store.io-tone == "ok" ? Theme.green : Store.io-tone == "bad" ? Theme.red : Theme.amber;
+                }
+                Text {
+                    text: "Controller · " + Store.io-state;
+                    color: Store.io-tone == "bad" ? Theme.red : Theme.ink;
+                    font-size: 0.86 * Theme.rem;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+            }
+            for line[i] in Store.io-events: Text {
+                visible: i < 3;
+                height: i < 3 ? self.preferred-height : 0;
+                text: line;
+                color: Theme.faint;
+                font-family: Theme.mono;
+                font-size: 0.74 * Theme.rem;
+                overflow: elide;
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 0.7 * Theme.rem;
+        }
+        VerticalLayout {
+            spacing: 0.35 * Theme.rem;
+            Fact { name: "OK"; value: Store.ok-count; value-color: Theme.green; bold: true; }
+            Fact { name: "NG"; value: Store.ng-count; value-color: Theme.red; bold: true; }
+            Fact { name: "OK ALL"; value: Store.okall-count; value-color: Theme.teal; bold: true; }
+            Fact { name: "Yield"; value: Store.yield-text; bold: true; }
+        }
+        HorizontalLayout {
+            padding-top: 0.55 * Theme.rem;
+            alignment: start;
+            reset := Rectangle {
+                height: reset-row.preferred-height + 0.4 * Theme.rem;
+                width: reset-row.preferred-width;
+                border-radius: Theme.r-sm;
+                border-width: 1px;
+                border-color: reset-ta.has-hover ? Theme.red : Theme.line;
+                reset-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Store.ask-action = "reset"; }
+                }
+                reset-row := HorizontalLayout {
+                    spacing: 0.35 * Theme.rem;
+                    padding-left: 0.55 * Theme.rem;
+                    padding-right: 0.55 * Theme.rem;
+                    Icon {
+                        path: Icons.reset;
+                        size: 0.85 * Theme.rem;
+                        color: reset-ta.has-hover ? Theme.red : Theme.faint;
+                    }
+                    Text {
+                        text: "Reset counters";
+                        color: reset-ta.has-hover ? Theme.red : Theme.faint;
+                        font-size: 0.78 * Theme.rem;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+
+    function submit() {
+        submit-timer.running = false;
+        if scan.text != "" {
+            Store.scan(scan.text);
+        }
+        scan.text = "";
+    }
+}
+
+component LogRow inherits Rectangle {
+    in property <RowData> item;
+    in property <bool> first;
+    in property <bool> fresh;
+    height: 2.1 * Theme.rem;
+    background: fresh ? Theme.tint(item.kind == "neutral" ? "reverse" : item.kind) : transparent;
+    animate background { duration: fresh ? 90ms : 900ms; }
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: root.first ? Theme.line : Theme.line-soft;
+    }
+    HorizontalLayout {
+        padding-left: 0.4 * Theme.rem;
+        padding-right: 0.4 * Theme.rem;
+        spacing: 0.4 * Theme.rem;
+        Text { width: 26%; text: root.item.clock; color: Theme.ink; font-size: 0.86 * Theme.rem; vertical-alignment: center; }
+        Text { width: 23%; text: root.item.torque3; color: Theme.ink; font-size: 0.86 * Theme.rem; vertical-alignment: center; }
+        Text { width: 20%; text: root.item.screw; color: Theme.ink; font-size: 0.86 * Theme.rem; vertical-alignment: center; }
+        Rectangle {
+            horizontal-stretch: 1;
+            Rectangle {
+                x: 0;
+                width: st.preferred-width + 0.9 * Theme.rem;
+                height: st.preferred-height + 0.16 * Theme.rem;
+                border-radius: 0.3 * Theme.rem;
+                // solid chips: white on a full colour reads on washed-out panels
+                background: Theme.solid-chips ? Theme.solid(root.item.kind == "neutral" ? "reverse" : root.item.kind)
+                    : root.item.kind == "neutral" ? Theme.amber-tint : Theme.tint(root.item.kind);
+                st := Text {
+                    text: root.item.verdict;
+                    color: Theme.solid-chips ? #ffffff : root.item.kind == "neutral" ? Theme.amber : Theme.tone(root.item.kind);
+                    font-size: 0.72 * Theme.rem;
+                    font-weight: 700;
+                }
+            }
+        }
+    }
+}
+
+export component LogPanel inherits Box {
+    title: "RESULT LOG";
+    aside: Store.log-count;
+    hue: Theme.teal;
+    // the newest row glows in its verdict colour, then fades
+    property <int> beat: Store.pulse;
+    property <bool> fresh;
+    changed beat => {
+        if Theme.motion {
+            root.fresh = true;
+            fade.running = false;
+            fade.running = true;
+        }
+    }
+    fade := Timer {
+        running: false;
+        interval: 700ms;
+        triggered => { root.fresh = false; self.running = false; }
+    }
+    VerticalLayout {
+        vertical-stretch: 1;
+        HorizontalLayout {
+            padding-left: 0.4 * Theme.rem;
+            padding-right: 0.4 * Theme.rem;
+            padding-bottom: 0.4 * Theme.rem;
+            spacing: 0.4 * Theme.rem;
+            Text { width: 26%; text: "TIME"; color: Theme.faint; font-size: 0.68 * Theme.rem; font-weight: 700; letter-spacing: 0.1 * 0.68 * Theme.rem; }
+            Text { width: 23%; text: "TORQUE"; color: Theme.faint; font-size: 0.68 * Theme.rem; font-weight: 700; letter-spacing: 0.1 * 0.68 * Theme.rem; }
+            Text { width: 20%; text: "SCREW"; color: Theme.faint; font-size: 0.68 * Theme.rem; font-weight: 700; letter-spacing: 0.1 * 0.68 * Theme.rem; }
+            Text { horizontal-stretch: 1; text: "STATUS"; color: Theme.faint; font-size: 0.68 * Theme.rem; font-weight: 700; letter-spacing: 0.1 * 0.68 * Theme.rem; }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+            list := Flickable {
+                interactive: false;
+                content-height: rows.preferred-height;
+                rows := VerticalLayout {
+                    width: list.width;
+                    alignment: start;
+                    for r[i] in Store.recent: LogRow {
+                        item: r;
+                        first: i == 0;
+                        fresh: i == 0 && root.fresh;
+                    }
+                }
+            }
+            if Store.recent.length == 0: Text {
+                y: 1.5 * Theme.rem;
+                width: parent.width;
+                horizontal-alignment: center;
+                text: "Results appear here.";
+                color: Theme.faint;
+                font-size: 0.86 * Theme.rem;
+            }
+        }
+    }
+}
+
+export component TracePanel inherits Box {
+    title: "TORQUE TRACE" + (Store.unit != "" ? " · " + Store.unit.to-uppercase() : "") + (Store.ch-modeled ? " · FROM RESULT" : "");
+    hue: Theme.amber;
+    aside: Store.peak-text;
+    TorqueChart {
+        vertical-stretch: 1;
+        min-height: 7 * Theme.rem;
+    }
+}
+
+export component LivePage inherits Rectangle {
+    property <bool> wide: Theme.win-width > 680px;
+    property <length> gap: 0.6 * Theme.rem;
+    // top: the result (screwdriver, verdict, tiles) and the part; below: the trace and the log
+    // side by side. A window too short for both rows scrolls, like Studio's page.
+    if root.wide: Rectangle {
+      wide-fl := Flickable {
+        interactive: false;
+        content-height: wide.height;
+      wide := VerticalLayout {
+        width: wide-fl.width;
+        height: max(wide-fl.height, self.min-height);
+        padding-left: clamp(0.01 * Theme.win-width, 0.5 * Theme.rem, 0.8 * Theme.rem);
+        padding-right: self.padding-left;
+        padding-top: root.gap;
+        padding-bottom: root.gap;
+        spacing: root.gap;
+        HorizontalLayout {
+            spacing: root.gap;
+            vertical-stretch: 1.3;
+            ResultPanel { horizontal-stretch: 1.75; preferred-width: 1px; }
+            PartPanel { horizontal-stretch: 1; preferred-width: 1px; }
+        }
+        HorizontalLayout {
+            spacing: root.gap;
+            vertical-stretch: 1;
+            min-height: 13 * Theme.rem;
+            TracePanel { horizontal-stretch: 1; preferred-width: 1px; }
+            LogPanel { horizontal-stretch: 1; preferred-width: 1px; min-width: 16 * Theme.rem; }
+        }
+      }
+      }
+      ScrollBar {
+        x: parent.width - self.width;
+        height: parent.height;
+        content-y: wide-fl.content-y;
+        content-height: wide-fl.content-height;
+        visible-height: wide-fl.height;
+      }
+    }
+    if !root.wide: Rectangle {
+        narrow-fl := Flickable {
+            interactive: false;
+            content-height: narrow.preferred-height;
+            narrow := VerticalLayout {
+                width: root.width;
+                padding: root.gap;
+                spacing: root.gap;
+                ResultPanel { }
+                PartPanel { }
+                TracePanel { height: 16 * Theme.rem; }
+                LogPanel { height: 20 * Theme.rem; }
+            }
+        }
+        ScrollBar {
+            x: parent.width - self.width;
+            height: parent.height;
+            content-y: narrow-fl.content-y;
+            content-height: narrow-fl.content-height;
+            visible-height: narrow-fl.height;
+        }
+    }
+}

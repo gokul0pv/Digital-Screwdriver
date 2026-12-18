@@ -1,0 +1,142 @@
+// Frames: KL-TCG traffic as it happens; raw frames are confirmed before they are sent.
+
+import { Theme } from "theme.slint";
+import { Store } from "store.slint";
+import { Icons } from "icons.slint";
+import { Button, Card, PageTitle, Field, Toggle } from "widgets.slint";
+import { ListView } from "std-widgets.slint";
+
+export component ConsolePage inherits Rectangle {
+    property <string> command: "CMD151";
+    property <string> fields;
+    property <bool> follow: true;
+    property <length> line-h: 1.45 * Theme.rem;
+    property <int> count: Store.lines.length;
+    changed count => { if follow { root.to-bottom(); } }
+    init => { root.to-bottom(); }
+    function to-bottom() {
+        out.content-y = min(0px, out.height - count * line-h - Theme.rem);
+    }
+    function send() {
+        Store.console-send(root.command, root.fields);
+    }
+
+    VerticalLayout {
+        padding-left: clamp(0.02 * Theme.win-width, 0.75 * Theme.rem, 1.75 * Theme.rem);
+        padding-right: self.padding-left;
+        padding-top: Theme.pad;
+        padding-bottom: 1.4 * Theme.pad;
+        spacing: 0.75 * Theme.rem;
+        PageTitle {
+            title: "Frame console";
+            sub: "KL-TCG traffic as it happens. Raw frames are confirmed before they are sent.";
+        }
+        Card {
+            HorizontalLayout {
+                padding: Theme.pad;
+                spacing: Theme.gap;
+                Field {
+                    width: 11 * Theme.rem;
+                    label: "Command";
+                    value <=> root.command;
+                    mono: true;
+                    accepted => { root.send(); }
+                }
+                Field {
+                    horizontal-stretch: 1;
+                    label: "Comma-separated fields";
+                    value <=> root.fields;
+                    mono: true;
+                    placeholder: "e.g. 1,2,0,0";
+                    accepted => { root.send(); }
+                }
+                Button {
+                    y: parent.height - self.height - Theme.pad;
+                    variant: "accent";
+                    icon: Icons.send;
+                    text: "Send frame";
+                    enabled: Store.online;
+                    clicked => { root.send(); }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 0.9 * Theme.rem;
+            Toggle {
+                text: "Hide heartbeats";
+                checked <=> Store.con-hide;
+                toggled => { Store.console-options(Store.con-hide, Store.con-pause, Store.con-passive); }
+            }
+            Toggle {
+                text: "Pause";
+                checked <=> Store.con-pause;
+                toggled => { Store.console-options(Store.con-hide, Store.con-pause, Store.con-passive); }
+            }
+            Toggle {
+                text: "No acknowledgements";
+                checked <=> Store.con-passive;
+                toggled => { Store.console-options(Store.con-hide, Store.con-pause, Store.con-passive); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button {
+                y: (parent.height - self.height) / 2;
+                size: "sm";
+                icon: Icons.clear;
+                text: "Clear";
+                clicked => { Store.console-clear(); }
+            }
+        }
+        if Store.headers.length > 0: HorizontalLayout {
+            spacing: 0.4 * Theme.rem;
+            alignment: start;
+            for h in Store.headers: Rectangle {
+                width: hrow.preferred-width + 1.2 * Theme.rem;
+                height: hrow.preferred-height + 0.4 * Theme.rem;
+                border-radius: self.height / 2;
+                background: Theme.inner;
+                border-width: 1px;
+                border-color: Theme.line;
+                hrow := HorizontalLayout {
+                    x: 0.6 * Theme.rem;
+                    width: self.preferred-width;
+                    height: parent.height;
+                    spacing: 0.35 * Theme.rem;
+                    Text { text: h.name; color: Theme.ink; font-size: 0.82 * Theme.rem; font-weight: 700; font-family: Theme.mono; vertical-alignment: center; }
+                    Text { text: h.n; color: Theme.subtle; font-size: 0.82 * Theme.rem; vertical-alignment: center; }
+                }
+            }
+        }
+        Card {
+            vertical-stretch: 1;
+            min-height: 10 * Theme.rem;
+            background: Theme.dark ? #0b0e13 : #f8fafc;
+            clip: true;
+            out := ListView {
+                x: 0.6 * Theme.rem;
+                y: 0.4 * Theme.rem;
+                width: parent.width - 0.8 * Theme.rem;
+                height: parent.height - 0.8 * Theme.rem;
+                changed content-y => {
+                    root.follow = self.content-y <= self.height - root.count * root.line-h - Theme.rem + 24px;
+                }
+                for l in Store.lines: Text {
+                    height: root.line-h;
+                    text: l.text;
+                    font-family: Theme.mono;
+                    font-size: 0.86 * Theme.rem;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    color: l.tone == "tx" ? Theme.blue : l.tone == "rx" ? Theme.green : l.tone == "warn" ? Theme.amber : Theme.subtle;
+                }
+            }
+            if Store.lines.length == 0: Text {
+                x: Theme.rem;
+                y: 0.8 * Theme.rem;
+                text: "No frames yet.";
+                font-family: Theme.mono;
+                font-size: 0.86 * Theme.rem;
+                color: Theme.subtle;
+            }
+        }
+    }
+}

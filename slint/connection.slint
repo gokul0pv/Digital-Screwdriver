@@ -1,0 +1,230 @@
+// Link: how this station talks to the controller. Only the saved default link is tried.
+
+import { Theme } from "theme.slint";
+import { Store } from "store.slint";
+import { Icons } from "icons.slint";
+import { Icon, Button, Card, PageTitle, Caption, Segmented, Field, Toggle, SectionTitle, ScrollBar } from "widgets.slint";
+
+export component ConnectionPage inherits Rectangle {
+    property <string> mode: Store.conn-mode;
+    property <string> port: Store.conn-port;
+    property <string> baud: Store.conn-baud;
+    property <string> host: Store.conn-host;
+    property <string> tcp-port: Store.conn-tcpport;
+    property <bool> auto: Store.conn-auto;
+    property <string> status: Store.link-status;
+    property <color> tone: status == "online" ? Theme.green : status == "error" ? Theme.red : status == "searching" ? Theme.blue : Theme.subtle;
+    init => { Store.list-ports(); }
+
+    fl := Flickable {
+        interactive: false;
+        content-height: col.preferred-height;
+        col := VerticalLayout {
+            width: fl.width;
+            padding-top: Theme.pad;
+            padding-bottom: 1.4 * Theme.pad;
+            padding-left: max(clamp(0.02 * Theme.win-width, 0.75 * Theme.rem, 1.75 * Theme.rem), (fl.width - 56 * Theme.rem) / 2);
+            padding-right: self.padding-left;
+            spacing: Theme.gap;
+            PageTitle {
+                title: "Connection";
+                sub: "How this station talks to the KL-TCG controller. Only the saved default link is tried.";
+            }
+            Card {
+                background: root.status == "online" ? Theme.green-tint : root.status == "error" ? Theme.red-tint : root.status == "searching" ? Theme.blue-tint : Theme.inner;
+                border-color: root.tone.mix(Theme.line, 0.35);
+                animate background, border-color { duration: Theme.t-slow; }
+                HorizontalLayout {
+                    padding: Theme.pad;
+                    spacing: 0.9 * Theme.rem;
+                    Rectangle {
+                        width: 3 * Theme.rem;
+                        height: self.width;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: Theme.r-lg;
+                        background: root.tone;
+                        animate background { duration: Theme.t-slow; }
+                        Icon {
+                            path: root.status == "online" ? Icons.link : root.status == "error" ? Icons.link-error : root.status == "searching" ? Icons.link-waiting : Icons.link-off;
+                            size: 1.5 * Theme.rem;
+                            color: Theme.surface;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Caption { text: "Status"; }
+                        Text {
+                            text: Store.link-text;
+                            color: Theme.ink;
+                            font-size: 1.12 * Theme.rem;
+                            font-weight: 650;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if root.status == "searching": Rectangle {
+                        width: 1.6 * Theme.rem;
+                        height: self.width;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: self.width / 2;
+                        border-width: 3px;
+                        border-color: root.tone.with-alpha(0.25);
+                        Path {
+                            width: 100%;
+                            height: 100%;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            fit: fill;
+                            // a quarter arc drawn at the current angle (the renderer does not rotate paths)
+                            property <angle> a: Theme.motion ? mod(Theme.clock / 1ms, 900) / 900 * 360deg : 0deg;
+                            commands: "M " + (12 + 10.5 * sin(self.a)) + " " + (12 - 10.5 * cos(self.a))
+                                + " A 10.5 10.5 0 0 1 " + (12 + 10.5 * cos(self.a)) + " " + (12 + 10.5 * sin(self.a));
+                            stroke: root.tone;
+                            stroke-width: 3px;
+                            stroke-line-cap: round;
+                        }
+                    }
+                }
+            }
+            Card {
+                VerticalLayout {
+                    padding: Theme.pad;
+                    spacing: Theme.gap;
+                    HorizontalLayout {
+                        SectionTitle {
+                            horizontal-stretch: 1;
+                            text: "Default connection";
+                        }
+                        Segmented {
+                            item-width: 6 * Theme.rem;
+                            value <=> root.mode;
+                            options: [
+                                { value: "serial", label: "RS-232", icon: Icons.connection },
+                                { value: "lan", label: "LAN", icon: Icons.link },
+                            ];
+                        }
+                    }
+                    if root.mode == "serial": HorizontalLayout {
+                        spacing: Theme.gap;
+                        Field {
+                            horizontal-stretch: 1;
+                            label: "COM port";
+                            value <=> root.port;
+                            placeholder: "Automatic";
+                            hint: "Leave empty to find the controller on any port.";
+                        }
+                        Field {
+                            horizontal-stretch: 1;
+                            label: "Baud rate";
+                            value <=> root.baud;
+                            choices: ["9600", "19200", "38400", "57600", "115200"];
+                        }
+                    }
+                    if root.mode == "serial" && Store.ports.length > 0: HorizontalLayout {
+                        spacing: 0.4 * Theme.rem;
+                        alignment: start;
+                        Caption {
+                            vertical-alignment: center;
+                            text: "Found:";
+                        }
+                        for p in Store.ports: Rectangle {
+                            property <bool> on: root.port == p;
+                            y: (parent.height - self.height) / 2;
+                            width: pt.preferred-width + 1.6 * Theme.rem;
+                            height: pt.preferred-height + 0.6 * Theme.rem;
+                            border-radius: self.height / 2;
+                            border-width: 1px;
+                            border-color: on ? Theme.accent : pta.has-hover ? Theme.accent : Theme.line;
+                            background: on ? Theme.accent : Theme.inner;
+                            pta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.port = p; }
+                            }
+                            pt := Text {
+                                text: p;
+                                color: parent.on ? #ffffff : Theme.ink;
+                                font-size: Theme.rem;
+                                font-weight: 560;
+                            }
+                        }
+                        Rectangle {
+                            property <bool> on: root.port == "";
+                            y: (parent.height - self.height) / 2;
+                            width: at.preferred-width + 1.6 * Theme.rem;
+                            height: at.preferred-height + 0.6 * Theme.rem;
+                            border-radius: self.height / 2;
+                            border-width: 1px;
+                            border-color: on ? Theme.accent : ata.has-hover ? Theme.accent : Theme.line;
+                            background: on ? Theme.accent : Theme.inner;
+                            ata := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.port = ""; }
+                            }
+                            at := Text {
+                                text: "Automatic";
+                                color: parent.on ? #ffffff : Theme.ink;
+                                font-size: Theme.rem;
+                                font-weight: 560;
+                            }
+                        }
+                        Button {
+                            y: (parent.height - self.height) / 2;
+                            variant: "quiet";
+                            size: "sm";
+                            icon: Icons.refresh;
+                            clicked => { Store.list-ports(); }
+                        }
+                    }
+                    if root.mode == "lan": VerticalLayout {
+                        spacing: Theme.gap;
+                        HorizontalLayout {
+                            spacing: Theme.gap;
+                            Field {
+                                horizontal-stretch: 1;
+                                label: "Controller address";
+                                value <=> root.host;
+                                placeholder: "192.168.1.50";
+                            }
+                            Field {
+                                horizontal-stretch: 1;
+                                label: "TCP port";
+                                value <=> root.tcp-port;
+                                placeholder: "4001";
+                            }
+                        }
+                        Caption {
+                            text: "Use the TCP endpoint that carries the KL-TCG protocol. For a serial-to-LAN bridge, enter the bridge's address and port. The controller's own Output Select setting is never changed here.";
+                        }
+                    }
+                    Toggle {
+                        text: "Connect at start and reconnect if the link drops";
+                        checked <=> root.auto;
+                    }
+                    HorizontalLayout {
+                        spacing: 0.55 * Theme.rem;
+                        alignment: start;
+                        Button {
+                            variant: "accent";
+                            icon: Icons.connection;
+                            text: "Save and connect";
+                            clicked => { Store.connect(root.mode, root.port, root.baud, root.host, root.tcp-port, root.auto); }
+                        }
+                        Button {
+                            icon: Icons.link-off;
+                            text: "Disconnect";
+                            enabled: root.status != "off";
+                            clicked => { Store.disconnect(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ScrollBar {
+        x: parent.width - self.width;
+        height: parent.height;
+        content-y: fl.content-y;
+        content-height: fl.content-height;
+        visible-height: fl.height;
+    }
+}

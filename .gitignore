@@ -5,6 +5,5 @@ XMLFiles/
 *.csv
 *.xml
 .kltcg_studio.json
-winui/bin/
-winui/obj/
 /dist/
+/target/

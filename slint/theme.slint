@@ -1,0 +1,103 @@
+// KL-TCG Studio 2.0 design tokens: the Vivid palette - bright surfaces, crisp borders and saturated
+// colours that stay readable on small, low-DPI, low-contrast production displays. Every size is a
+// multiple of `rem`, and rem follows the window, so the layout fits 1024x600 panels to 4K screens.
+
+export global Theme {
+    in-out property <bool> dark;
+    in-out property <bool> motion: true;
+    // the clock of the looping effects (pulses, blinks, spinner), stepped by src/gui.rs at 25 fps
+    // while animations are on: cheaper than redrawing every frame on a CPU-drawn window
+    in-out property <duration> clock;
+    // set by the window: its size and the Settings display size (1.0 = 100 %)
+    in-out property <length> win-width: 1380px;
+    in-out property <length> win-height: 900px;
+    in-out property <float> scale: 1.0;
+    // the edge margin for overscanned TV-style panels
+    in-out property <length> edge: 0px;
+
+    out property <length> rem: clamp(0.003 * win-width + 0.004 * win-height + 6.3px, 12px, 18px) * scale;
+    out property <length> gap: clamp(0.011 * win-width, 0.6 * rem, 1.05 * rem);
+    out property <length> pad: clamp(0.013 * win-width, 0.75 * rem, 1.25 * rem);
+
+    out property <length> r-xl: 0.8 * rem;
+    out property <length> r-lg: 0.7 * rem;
+    out property <length> r-md: 0.55 * rem;
+    out property <length> r-sm: 0.42 * rem;
+
+    out property <duration> t-fast: motion ? 140ms : 0ms;
+    out property <duration> t-med: motion ? 260ms : 0ms;
+    out property <duration> t-slow: motion ? 520ms : 0ms;
+
+    out property <string> font: "Segoe UI";
+    out property <string> mono: "Consolas";
+
+    out property <color> canvas: dark ? #0e1a33 : #f2f6fd;
+    out property <color> surface: dark ? #172647 : #ffffff;
+    out property <color> inner: dark ? #20315a : #edf3fd;
+    out property <color> line: dark ? #3f5a8f : #b4c3db;
+    out property <color> line-soft: dark ? #2c4170 : #d8e1ef;
+    out property <color> ink: dark ? #ffffff : #0a1222;
+    out property <color> subtle: dark ? #dbe5f7 : #26344c;
+    out property <color> faint: dark ? #b3c3e0 : #475672;
+    out property <color> blue: dark ? #7fb4ff : #1554e8;
+    out property <color> blue-tint: dark ? #1d3d78 : #d9e6ff;
+    out property <color> blue-icon: dark ? #3b82f6 : #2563eb;
+    out property <color> cyan: dark ? #67e8f9 : #0e7490;
+    out property <color> cyan-tint: dark ? #0f4456 : #cff6fc;
+    out property <color> cyan-icon: dark ? #06b6d4 : #0891b2;
+    out property <color> teal: dark ? #5eead4 : #00857a;
+    out property <color> teal-tint: dark ? #12524d : #c9f6ef;
+    out property <color> amber: dark ? #ffd166 : #b45309;
+    out property <color> amber-tint: dark ? #5c4110 : #ffefcc;
+    out property <color> amber-icon: dark ? #f59e0b : #f59e0b;
+    out property <color> green: dark ? #5ee88f : #0f7f3c;
+    out property <color> green-tint: dark ? #165c34 : #d3f6e0;
+    out property <color> red: dark ? #ff8c8c : #c81e1e;
+    out property <color> red-tint: dark ? #6e2027 : #ffdfdf;
+    out property <color> ok: dark ? #16a34a : #16a34a;
+    out property <color> ng: dark ? #e5262b : #e02424;
+    out property <color> accent: dark ? #3b82f6 : #2563eb;
+    out property <color> accent-hover: dark ? #60a5fa : #1d4ed8;
+    out property <color> focus: dark ? #ffd166 : #2563eb;
+    out property <color> scrim: dark ? #000000a6 : #0a0e1473;
+
+    // the six Live tiles, in KL-TCG Studio's colours: a tint behind, a solid badge for the icon
+    out property <color> tile-cyan: dark ? #0f4a5c : #c9f1f8;
+    out property <color> tile-blue: dark ? #234480 : #d2e1ff;
+    out property <color> tile-violet: dark ? #3a3478 : #ddd8ff;
+    out property <color> tile-teal: dark ? #10514f : #c4ece5;
+    out property <color> tile-amber: dark ? #5a3618 : #ffdcba;
+    out property <color> badge-cyan: #0891b2;
+    out property <color> badge-blue: dark ? #3366e0 : #2563eb;
+    out property <color> badge-violet: #7c3aed;
+    out property <color> badge-teal: #0f766e;
+    out property <color> badge-amber: #c2410c;
+
+    // status chips as white text on a solid colour: reads on washed-out panels
+    out property <bool> solid-chips: true;
+
+    // a verdict's colours: pass / fail / batch / reverse / neutral
+    public pure function tone(kind: string) -> color {
+        if kind == "pass" { return green; }
+        if kind == "fail" { return red; }
+        if kind == "batch" { return teal; }
+        if kind == "reverse" { return amber; }
+        return subtle;
+    }
+    public pure function tint(kind: string) -> color {
+        if kind == "pass" { return green-tint; }
+        if kind == "fail" { return red-tint; }
+        if kind == "batch" { return teal-tint; }
+        if kind == "reverse" { return amber-tint; }
+        return inner;
+    }
+    // solid badge fill for the big verdict and the screwdriver
+    public pure function solid(kind: string) -> color {
+        if kind == "pass" { return ok; }
+        if kind == "fail" { return ng; }
+        if kind == "batch" { return #0d8076; }
+        if kind == "reverse" { return #b45309; }
+        if kind == "running" { return accent; }
+        return faint;
+    }
+}
